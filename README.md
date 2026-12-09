@@ -24,7 +24,7 @@ musicdiary password 'secret'      # set web password ("" removes it)
 musicdiary import export.zip      # import a ListenBrainz/Last.fm export file
 ```
 
-Environment: `MD_LISTEN`, `MD_DATA`, `MD_TZ`, `MD_USER`, `MD_LASTFM_KEY`, `MD_FANART_KEY`, `MD_LIBRARY`.
+Environment: `MD_LISTEN`, `MD_DATA`, `MD_TZ`, `MD_USER`, `MD_LASTFM_KEY`, `MD_FANART_KEY`.
 
 ### Arch Linux
 
@@ -43,9 +43,6 @@ in `~/.config/musicdiary/env`:
 ```sh
 systemctl --user enable --now musicdiary
 ```
-
-The system service only reads `/home` and needs read access to the music
-library for local covers; the user service sees whatever the user sees.
 
 ## Scrobbling
 
@@ -117,16 +114,6 @@ phrases); otherwise `feat.`/`ft.`/`featuring`/`w/` credits are split, as are
 `(feat. X)` / `- feat. X` mentions in track titles. Plain "A & B" names stay
 one artist unless MusicBrainz says otherwise. Artist MBIDs merge spelling
 variants ("Janelle Monae" / "Janelle Monáe").
-
-## Local library covers
-
-Set your music folders in **Settings → Music library** (or `MD_LIBRARY=/mnt/music`, several separated by `:`).
-Covers from your own files win over online artwork: a `cover`/`folder`/`front`
-image in the album folder, otherwise the picture embedded in one audio file of
-the folder. Albums are matched by tagged MusicBrainz release id, then by artist
-and title (tolerant of punctuation, accents and edition suffixes). Covers are
-scaled to 600px into the cache. Scans run at startup, daily, after every
-import and on demand; unchanged folders are skipped.
 
 ## Enrichment
 

@@ -220,15 +220,9 @@ func Open(path string, loc *time.Location) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("%s was created by an incompatible development version; move it away and re-import", path)
 	}
-	// library_albums is a cache of the music folder scan: rebuild it when
-	// its layout changed.
-	var libOld, libFold int
-	db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name='library_albums'`).Scan(&libOld)
-	db.QueryRow(`SELECT count(*) FROM pragma_table_info('library_albums') WHERE name='album_fold'`).Scan(&libFold)
-	if libOld == 1 && libFold == 0 {
-		db.Exec(`DROP TABLE library_albums`)
-	}
-	if _, err := db.Exec(schema + librarySchema); err != nil {
+	// Left over from the removed music library scan; covers it found stay.
+	db.Exec(`DROP TABLE IF EXISTS library_albums; DELETE FROM settings WHERE key='library_paths'`)
+	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}

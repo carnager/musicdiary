@@ -18,10 +18,6 @@ import (
 // requested by the web UI jump the queue; otherwise the most played
 // entities are processed first.
 type Enricher struct {
-	// LibraryCover, when set, is asked first for album covers; it writes the
-	// cover to dst and reports whether the local library had one.
-	LibraryCover func(albumID int64, artist, title, mbid, dst string) (bool, error)
-
 	st       *store.Store
 	dir      string
 	c        *client
@@ -384,12 +380,6 @@ func (e *Enricher) album(ctx context.Context, t *store.EnrichTarget) error {
 
 	var image, source string
 	dst := e.ImagePath("album", t.ID, "")
-	if e.LibraryCover != nil {
-		if ok, err := e.LibraryCover(t.ID, t.ArtistName, t.Name, t.MBID, dst); ok && err == nil {
-			// library covers win; still record metadata below
-			return e.st.SaveAlbumEnrichment(t.ID, "", rgid, "", "", info)
-		}
-	}
 	if rgid != "" {
 		err := e.c.download(ctx, nil, "https://coverartarchive.org/release-group/"+rgid+"/front-500", dst)
 		if err == nil {

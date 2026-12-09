@@ -23,7 +23,7 @@ func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
 	}
 	p := s.enr.ImagePath(kind, id, variant)
 	if st, err := os.Stat(p); err == nil && !st.IsDir() {
-		// short max-age: covers can be replaced (e.g. by library artwork);
+		// short max-age: covers can be replaced by a metadata refresh;
 		// revalidation is cheap thanks to Last-Modified
 		w.Header().Set("Cache-Control", "public, max-age=600, stale-while-revalidate=86400")
 		http.ServeFile(w, r, p)

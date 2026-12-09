@@ -730,7 +730,7 @@ async function pageImport(view) {
     $('#jobs', view).innerHTML = list.length ? html`<table class="jobs"><thead><tr><th>Source</th><th>Status</th><th>Imported</th><th>Duplicates</th><th>Loved</th><th>Started</th><th></th></tr></thead><tbody>
       ${list.map((j) => {
       let p = {}; try { p = JSON.parse(j.params || '{}'); } catch { }
-      return html`<tr><td><b>${j.kind === 'library' ? 'library covers' : j.kind}</b><div class="faint small">${p.user || p.file || ''}</div></td>
+      return html`<tr><td><b>${j.kind}</b><div class="faint small">${p.user || p.file || ''}</div></td>
         <td><span class="status ${j.status}">${j.status}</span><div class="faint small">${j.message}</div></td>
         <td>${fmt(j.imported)}</td><td>${fmt(j.skipped)}</td><td>${fmt(j.loved)}</td><td class="faint">${ago(j.started_at)}</td>
         <td>${j.status === 'running' ? html`<button class="danger small" data-cancel="${j.id}">Cancel</button>` : ''}</td></tr>`;
@@ -778,7 +778,7 @@ async function pageImport(view) {
 }
 
 async function pageSettings(view) {
-  const [s, tokens, enr, lib] = await Promise.all([api('/api/settings'), api('/api/tokens'), api('/api/enrich'), api('/api/library')]);
+  const [s, tokens, enr] = await Promise.all([api('/api/settings'), api('/api/tokens'), api('/api/enrich')]);
   const origin = location.origin;
   let zones = [];
   try { zones = Intl.supportedValuesOf('timeZone'); } catch { }
@@ -820,12 +820,6 @@ async function pageSettings(view) {
         <div class="faint small" style="margin-top:14px">${enr.worker.current ? html`Working on <b>${enr.worker.current}</b>` : (enr.worker.enabled ? 'Idle' : 'Disabled')}${enr.worker.error ? html`<br>Last error: ${enr.worker.error}` : ''}</div>
       </div>
     </div>
-    <form class="section card" id="f-lib" style="display:flex;flex-direction:column;gap:14px">
-      <div class="row"><h3>Music library</h3><span class="spacer"></span>${lib.albums ? html`<span class="faint small">${fmt(lib.albums)} albums · ${fmt(lib.cover_files)} cover files · ${fmt(lib.embedded)} embedded</span>` : ''}</div>
-      <div class="muted small">Album covers from your own files are preferred over online artwork: a <code>cover</code>/<code>folder</code>/<code>front</code> image in the album folder, otherwise the picture embedded in one of its tracks. Albums are matched by MusicBrainz release id, then artist and title. Scans run at startup and daily; unchanged folders are skipped.</div>
-      <label class="field">Library folders <span class="hint">one per line</span><textarea name="library_paths" rows="3" placeholder="/mnt/music" spellcheck="false" style="font-family:var(--mono);font-size:13px">${s.library_paths || ''}</textarea></label>
-      <div class="row"><button class="primary">Save</button><button type="button" class="btn" id="lib-scan" ${lib.roots.length ? '' : raw('disabled')}>Scan now</button><span class="faint small">progress shows under <a href="/import">Import</a></span></div>
-    </form>
     <section class="section card" id="scrobbling">
       <div class="row"><h3>Scrobbling (ListenBrainz API)</h3><span class="spacer"></span><button class="btn small" id="new-token">New token</button></div>
       <p class="muted">Works with any client that can submit to a custom ListenBrainz server (Navidrome, Jellyfin, Pano Scrobbler, Web Scrobbler, multi-scrobbler, mpdscribble). Use this URL and one of the tokens below.</p>
@@ -863,13 +857,6 @@ curl "${origin}/api/stats/top/artists?period=month&limit=10" -H "Authorization: 
   });
   const rm = $('#pw-remove', view);
   rm && rm.addEventListener('click', async () => { if (confirm('Remove the password? The interface will be open to everyone.')) { await save({ password: '' }); render(); } });
-  $('#f-lib', view).addEventListener('submit', async (e) => {
-    e.preventDefault(); const f = new FormData(e.target);
-    await save({ library_paths: f.get('library_paths') }); render();
-  });
-  $('#lib-scan', view).addEventListener('click', async () => {
-    try { await api('/api/library/scan', { method: 'POST' }); toast('Library scan started'); } catch (err) { toast(err.message, true); }
-  });
   $('#retry', view).addEventListener('click', async () => { await api('/api/enrich/retry', { method: 'POST' }); toast('Queued'); });
   $('#new-token', view).addEventListener('click', async () => {
     const name = prompt('Name for the new token (e.g. the client using it):', 'navidrome');

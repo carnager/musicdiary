@@ -13,13 +13,11 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
 	"musicdiary/internal/enrich"
 	"musicdiary/internal/importer"
-	"musicdiary/internal/library"
 	"musicdiary/internal/server"
 	"musicdiary/internal/store"
 	"musicdiary/web"
@@ -58,7 +56,7 @@ Flags:
 `, version)
 	flag.PrintDefaults()
 	fmt.Fprint(os.Stderr, `
-Environment: MD_LISTEN, MD_DATA, MD_TZ, MD_USER, MD_LASTFM_KEY, MD_FANART_KEY, MD_LIBRARY
+Environment: MD_LISTEN, MD_DATA, MD_TZ, MD_USER, MD_LASTFM_KEY, MD_FANART_KEY
 `)
 }
 
@@ -81,12 +79,8 @@ func main() {
 	defer st.Close()
 
 	// Seed settings from the environment.
-	for k, e := range map[string]string{"username": "MD_USER", "lastfm_key": "MD_LASTFM_KEY", "fanart_key": "MD_FANART_KEY", "library_paths": "MD_LIBRARY"} {
+	for k, e := range map[string]string{"username": "MD_USER", "lastfm_key": "MD_LASTFM_KEY", "fanart_key": "MD_FANART_KEY"} {
 		if v := os.Getenv(e); v != "" && st.Setting(k) == "" {
-			if k == "library_paths" {
-				// a PATH-style list, the setting is one folder per line
-				v = strings.Join(filepath.SplitList(v), "\n")
-			}
 			st.SetSetting(k, v)
 		}
 	}
@@ -160,38 +154,12 @@ func serve(st *store.Store, listen, dataDir string) {
 	}
 	enr := enrich.New(st, filepath.Join(dataDir, "images"))
 	go enr.Run(ctx)
-	lib := library.New(st, filepath.Join(dataDir, "images"))
-	albumPath := func(id int64) string { return enr.ImagePath("album", id, "") }
-	imp := importer.NewManager(st, func() {
-		enr.Wake()
-		if len(lib.Roots()) > 0 {
-			go lib.Apply(ctx, albumPath)
-		}
-	})
-	enr.LibraryCover = lib.ApplyCover
-	libRun := func() {
-		if err := lib.Run(ctx, albumPath); err != nil && ctx.Err() == nil {
-			log.Printf("library: %v", err)
-		}
-	}
-	go func() {
-		// scan at startup and then daily
-		for {
-			if len(lib.Roots()) > 0 {
-				libRun()
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(24 * time.Hour):
-			}
-		}
-	}()
+	imp := importer.NewManager(st, enr.Wake)
 
 	static, _ := fs.Sub(web.FS, "static")
 	srv := &http.Server{
 		Addr:              listen,
-		Handler:           server.New(st, enr, imp, lib, libRun, static, version, filepath.Join(dataDir, "tmp")),
+		Handler:           server.New(st, enr, imp, static, version, filepath.Join(dataDir, "tmp")),
 		ReadHeaderTimeout: 15 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}

@@ -36,7 +36,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/stats/clock", s.read(s.handleClock))
 	m.HandleFunc("GET /api/stats/discoveries", s.read(s.handleDiscoveries))
 
-	// library
+	// artists, albums, tracks
 	m.HandleFunc("GET /api/artists/{id}", s.read(s.handleArtist))
 	m.HandleFunc("GET /api/albums/{id}", s.read(s.handleAlbum))
 	m.HandleFunc("GET /api/tracks/{id}", s.read(s.handleTrack))
@@ -64,8 +64,6 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/tokens/{token}", s.write(s.handleDeleteToken))
 	m.HandleFunc("GET /api/enrich", s.read(s.handleEnrichStatus))
 	m.HandleFunc("POST /api/enrich/retry", s.write(s.handleEnrichRetry))
-	m.HandleFunc("GET /api/library", s.write(s.handleLibrary))
-	m.HandleFunc("POST /api/library/scan", s.write(s.handleLibraryScan))
 
 	// images
 	m.HandleFunc("GET /img/{kind}/{id}", s.read(s.handleImage))
@@ -260,7 +258,7 @@ func (s *Server) handleDiscoveries(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// ---- library ---------------------------------------------------------------
+// ---- artists, albums, tracks ----------------------------------------------
 
 func (s *Server) entityExtras(ctx context.Context, col string, id int64) map[string]any {
 	out := map[string]any{}
@@ -526,7 +524,7 @@ func (s *Server) handleCancelImport(w http.ResponseWriter, r *http.Request) {
 
 // ---- settings --------------------------------------------------------------
 
-var settingKeys = []string{"lastfm_key", "fanart_key", "timezone", "public", "wiki_lang", "enrich_disabled", "username", "library_paths"}
+var settingKeys = []string{"lastfm_key", "fanart_key", "timezone", "public", "wiki_lang", "enrich_disabled", "username"}
 
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{}
@@ -549,19 +547,6 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		val := strings.TrimSpace(*v)
-		if k == "library_paths" {
-			var keep []string
-			for _, line := range strings.Split(val, "\n") {
-				if line = strings.TrimSpace(line); line != "" {
-					if !filepath.IsAbs(line) {
-						apiError(w, 400, "library folders must be absolute paths: "+line)
-						return
-					}
-					keep = append(keep, filepath.Clean(line))
-				}
-			}
-			val = strings.Join(keep, "\n")
-		}
 		switch k {
 		case "timezone":
 			if val != "" {
@@ -636,26 +621,6 @@ func (s *Server) handleDeleteToken(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleEnrichStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"counts": s.st.EnrichStatus(), "worker": s.enr.Status()})
-}
-
-func (s *Server) handleLibrary(w http.ResponseWriter, r *http.Request) {
-	albums, covers, embedded := s.st.LibraryCount()
-	writeJSON(w, 200, map[string]any{"roots": s.lib.Roots(), "albums": albums, "cover_files": covers, "embedded": embedded})
-}
-
-func (s *Server) handleLibraryScan(w http.ResponseWriter, r *http.Request) {
-	if len(s.lib.Roots()) == 0 {
-		apiError(w, 400, "add a library folder first")
-		return
-	}
-	for _, root := range s.lib.Roots() {
-		if st, err := os.Stat(root); err != nil || !st.IsDir() {
-			apiError(w, 400, "not a readable folder: "+root)
-			return
-		}
-	}
-	go s.libRun()
-	writeJSON(w, 202, map[string]any{"ok": true})
 }
 
 func (s *Server) handleEnrichRetry(w http.ResponseWriter, r *http.Request) {

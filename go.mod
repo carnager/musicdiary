@@ -2,12 +2,7 @@ module musicdiary
 
 go 1.27.5
 
-require (
-	github.com/dhowden/tag v0.0.0-20240417053706-3d75831295e8
-	golang.org/x/image v0.33.0
-	golang.org/x/text v0.31.0
-	modernc.org/sqlite v1.64.0
-)
+require modernc.org/sqlite v1.64.0
 
 require (
 	github.com/dustin/go-humanize v1.1.0 // indirect

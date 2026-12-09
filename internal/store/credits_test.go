@@ -38,35 +38,3 @@ func TestSplitCredit(t *testing.T) {
 		t.Errorf("title: %q", got)
 	}
 }
-
-func TestSimilarTitle(t *testing.T) {
-	for _, c := range []struct {
-		a, b string
-		want bool
-	}{
-		{"Mata Leao", "Mata Leão", true},
-		{"A Senile Animal", "(A) Senile Animal", true},
-		{"Souled Out (Deluxe)", "Souled Out", true},
-		{"Schöne Scheisse", "Angela / Hundsgemein (single)", false},
-		{"Grease Mania", "Sound of the Underground", false},
-		{"Postdingensirgendwas", "Mariposa", false},
-		{"Vs", "Vs.", true},
-	} {
-		if got := similarTitle(c.a, c.b); got != c.want {
-			t.Errorf("%q vs %q: %v", c.a, c.b, got)
-		}
-	}
-}
-
-func TestFold(t *testing.T) {
-	for a, b := range map[string]string{
-		"King for a Day, Fool for a Lifetime": "King for a Day... Fool for a Lifetime",
-		"Ein kleines bißchen Horrorschau":     "Ein kleines bisschen Horrorschau",
-		"Mata Leão":                           "Mata Leao",
-		"Simon & Garfunkel":                   "Simon and Garfunkel",
-	} {
-		if Fold(a) != Fold(b) {
-			t.Errorf("%q (%s) != %q (%s)", a, Fold(a), b, Fold(b))
-		}
-	}
-}
