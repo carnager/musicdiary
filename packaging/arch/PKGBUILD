@@ -24,7 +24,7 @@ sha256sums=('SKIP'
             '3472b85123dc415004cc5f6b1dbedf2caa15c4f1988555c591c843be26501c4a'
             'a5a9d36d45d3343f7d29eab061e8e89cbc6caf52a07d6bbe41c2dfcb5ab59e16'
             '0279c909f59fbde8bfc60574a926269354ca60b91aa81288db6ea1063ba5349f'
-            '87687095151cb435e7eda2d03a6af04c2ea673c47993650aa793c1169eda0600')
+            'c6d6747aa40ad9d3cea205ac30c813b80c8f2658ca2ff5c20ded742ed673f6e4')
 
 pkgver() {
   cd musicdiary
