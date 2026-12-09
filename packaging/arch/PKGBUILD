@@ -1,0 +1,64 @@
+# Maintainer: Rasi <rasi@xssn.at>
+
+# Built from the git repository (MUSICDIARY_SRC=file:///path/to/checkout builds
+# a local one), so the version follows the commits.
+pkgname=musicdiary-git
+pkgver=r2.cb762e2
+pkgrel=1
+pkgdesc='Self-hosted scrobble diary: a ListenBrainz-compatible Last.fm replacement'
+arch=('x86_64')
+url='https://github.com/carnager/musicdiary'
+license=('MIT')
+depends=('glibc')
+makedepends=('go>=2:1.27' 'git')
+provides=('musicdiary')
+conflicts=('musicdiary')
+backup=('etc/musicdiary.conf')
+install=musicdiary.install
+source=("musicdiary::git+${MUSICDIARY_SRC:-https://github.com/carnager/musicdiary.git}"
+        'musicdiary.service'
+        'musicdiary.user.service'
+        'musicdiary.sysusers'
+        'musicdiary.conf')
+sha256sums=('SKIP'
+            '3472b85123dc415004cc5f6b1dbedf2caa15c4f1988555c591c843be26501c4a'
+            'a5a9d36d45d3343f7d29eab061e8e89cbc6caf52a07d6bbe41c2dfcb5ab59e16'
+            '0279c909f59fbde8bfc60574a926269354ca60b91aa81288db6ea1063ba5349f'
+            '87687095151cb435e7eda2d03a6af04c2ea673c47993650aa793c1169eda0600')
+
+pkgver() {
+  cd musicdiary
+  printf 'r%s.%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd musicdiary
+  export GOPATH="$srcdir/gopath"
+  go mod download -modcacherw
+}
+
+build() {
+  cd musicdiary
+  export GOPATH="$srcdir/gopath"
+  export GOFLAGS='-mod=readonly -modcacherw'
+  CGO_ENABLED=0 go build -buildmode=pie -trimpath \
+    -ldflags="-s -w -X main.version=$pkgver" -o build/musicdiary .
+}
+
+check() {
+  cd musicdiary
+  export GOPATH="$srcdir/gopath"
+  CGO_ENABLED=0 go test ./...
+}
+
+package() {
+  install -Dm644 musicdiary.service "$pkgdir/usr/lib/systemd/system/musicdiary.service"
+  install -Dm644 musicdiary.user.service "$pkgdir/usr/lib/systemd/user/musicdiary.service"
+  install -Dm644 musicdiary.sysusers "$pkgdir/usr/lib/sysusers.d/musicdiary.conf"
+  install -Dm640 musicdiary.conf "$pkgdir/etc/musicdiary.conf"
+
+  cd musicdiary
+  install -Dm755 build/musicdiary "$pkgdir/usr/bin/musicdiary"
+  install -Dm644 README.md -t "$pkgdir/usr/share/doc/musicdiary/"
+  install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname/"
+}

@@ -24,7 +24,28 @@ musicdiary password 'secret'      # set web password ("" removes it)
 musicdiary import export.zip      # import a ListenBrainz/Last.fm export file
 ```
 
-Environment: `MD_LISTEN`, `MD_DATA`, `MD_TZ`, `MD_USER`, `MD_LASTFM_KEY`, `MD_FANART_KEY`.
+Environment: `MD_LISTEN`, `MD_DATA`, `MD_TZ`, `MD_USER`, `MD_LASTFM_KEY`, `MD_FANART_KEY`, `MD_LIBRARY`.
+
+### Arch Linux
+
+`packaging/arch` builds `musicdiary-git` (`makepkg -si` there). It ships a
+system service running as user `musicdiary` with its data in
+`/var/lib/musicdiary` and settings in `/etc/musicdiary.conf`:
+
+```sh
+systemctl enable --now musicdiary
+sudo -u musicdiary MD_DATA=/var/lib/musicdiary musicdiary token
+```
+
+and a user service with its data in `~/.local/share/musicdiary` and settings
+in `~/.config/musicdiary/env`:
+
+```sh
+systemctl --user enable --now musicdiary
+```
+
+The system service only reads `/home` and needs read access to the music
+library for local covers; the user service sees whatever the user sees.
 
 ## Scrobbling
 
@@ -99,7 +120,7 @@ variants ("Janelle Monae" / "Janelle Monáe").
 
 ## Local library covers
 
-Set your music folders in **Settings → Music library** (or `MD_LIBRARY=/mnt/music`).
+Set your music folders in **Settings → Music library** (or `MD_LIBRARY=/mnt/music`, several separated by `:`).
 Covers from your own files win over online artwork: a `cover`/`folder`/`front`
 image in the album folder, otherwise the picture embedded in one audio file of
 the folder. Albums are matched by tagged MusicBrainz release id, then by artist

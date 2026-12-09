@@ -1,0 +1,14 @@
+[Unit]
+Description=musicdiary scrobble diary
+Documentation=https://github.com/carnager/musicdiary
+After=network-online.target
+
+[Service]
+# Settings as in /etc/musicdiary.conf, for this user only.
+EnvironmentFile=-%E/musicdiary/env
+ExecStart=/usr/bin/musicdiary serve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

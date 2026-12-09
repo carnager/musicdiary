@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -82,6 +83,10 @@ func main() {
 	// Seed settings from the environment.
 	for k, e := range map[string]string{"username": "MD_USER", "lastfm_key": "MD_LASTFM_KEY", "fanart_key": "MD_FANART_KEY", "library_paths": "MD_LIBRARY"} {
 		if v := os.Getenv(e); v != "" && st.Setting(k) == "" {
+			if k == "library_paths" {
+				// a PATH-style list, the setting is one folder per line
+				v = strings.Join(filepath.SplitList(v), "\n")
+			}
 			st.SetSetting(k, v)
 		}
 	}
