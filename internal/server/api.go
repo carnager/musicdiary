@@ -1,0 +1,668 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"musicdiary/internal/importer"
+	"musicdiary/internal/store"
+)
+
+func (s *Server) routes() {
+	m := s.mux
+	// session
+	m.HandleFunc("GET /api/me", s.handleMe)
+	m.HandleFunc("POST /api/login", s.handleLogin)
+	m.HandleFunc("POST /api/logout", s.handleLogout)
+
+	// listens
+	m.HandleFunc("GET /api/listens", s.read(s.handleListens))
+	m.HandleFunc("POST /api/listens", s.write(s.handleAddListens))
+	m.HandleFunc("DELETE /api/listens/{id}", s.write(s.handleDeleteListen))
+	m.HandleFunc("GET /api/now-playing", s.read(s.handleNowPlaying))
+	m.HandleFunc("POST /api/now-playing", s.write(s.handleSetNowPlaying))
+
+	// stats
+	m.HandleFunc("GET /api/stats/overview", s.read(s.handleOverview))
+	m.HandleFunc("GET /api/stats/top/{kind}", s.read(s.handleTop))
+	m.HandleFunc("GET /api/stats/timeline", s.read(s.handleTimeline))
+	m.HandleFunc("GET /api/stats/clock", s.read(s.handleClock))
+	m.HandleFunc("GET /api/stats/discoveries", s.read(s.handleDiscoveries))
+
+	// library
+	m.HandleFunc("GET /api/artists/{id}", s.read(s.handleArtist))
+	m.HandleFunc("GET /api/albums/{id}", s.read(s.handleAlbum))
+	m.HandleFunc("GET /api/tracks/{id}", s.read(s.handleTrack))
+	m.HandleFunc("POST /api/artists/{id}/refresh", s.write(s.handleRefresh("artist")))
+	m.HandleFunc("POST /api/albums/{id}/refresh", s.write(s.handleRefresh("album")))
+	m.HandleFunc("GET /api/search", s.read(s.handleSearch))
+
+	// loved
+	m.HandleFunc("GET /api/loved", s.read(s.handleLoved))
+	m.HandleFunc("PUT /api/tracks/{id}/love", s.write(s.handleLove(true)))
+	m.HandleFunc("DELETE /api/tracks/{id}/love", s.write(s.handleLove(false)))
+
+	// imports
+	m.HandleFunc("GET /api/imports", s.write(s.handleJobs))
+	m.HandleFunc("POST /api/imports/lastfm", s.write(s.handleImportLastFM))
+	m.HandleFunc("POST /api/imports/listenbrainz", s.write(s.handleImportLB))
+	m.HandleFunc("POST /api/imports/file", s.write(s.handleImportFile))
+	m.HandleFunc("DELETE /api/imports/{id}", s.write(s.handleCancelImport))
+
+	// settings
+	m.HandleFunc("GET /api/settings", s.write(s.handleSettings))
+	m.HandleFunc("PUT /api/settings", s.write(s.handleSaveSettings))
+	m.HandleFunc("GET /api/tokens", s.write(s.handleTokens))
+	m.HandleFunc("POST /api/tokens", s.write(s.handleCreateToken))
+	m.HandleFunc("DELETE /api/tokens/{token}", s.write(s.handleDeleteToken))
+	m.HandleFunc("GET /api/enrich", s.read(s.handleEnrichStatus))
+	m.HandleFunc("POST /api/enrich/retry", s.write(s.handleEnrichRetry))
+	m.HandleFunc("GET /api/library", s.write(s.handleLibrary))
+	m.HandleFunc("POST /api/library/scan", s.write(s.handleLibraryScan))
+
+	// images
+	m.HandleFunc("GET /img/{kind}/{id}", s.read(s.handleImage))
+
+	s.lbRoutes()
+	m.HandleFunc("GET /", s.serveStatic)
+}
+
+func (s *Server) username() string {
+	if u := s.st.Setting("username"); u != "" {
+		return u
+	}
+	return "me"
+}
+
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
+	n, _ := s.st.ListenCount(r.Context())
+	writeJSON(w, 200, map[string]any{
+		"username":      s.username(),
+		"version":       s.version,
+		"password_set":  s.passwordSet(),
+		"public":        s.isPublic(),
+		"authenticated": s.authed(r),
+		"can_read":      s.canRead(r),
+		"listens":       n,
+		"timezone":      s.st.Location().String(),
+	})
+}
+
+// ---- listens ---------------------------------------------------------------
+
+func (s *Server) handleListens(w http.ResponseWriter, r *http.Request) {
+	q := store.ListenQuery{
+		Min:      qInt(r, "after", 0),
+		Max:      qInt(r, "before", 0),
+		ArtistID: qInt(r, "artist_id", 0),
+		AlbumID:  qInt(r, "album_id", 0),
+		TrackID:  qInt(r, "track_id", 0),
+		Limit:    int(qInt(r, "limit", 50)),
+	}
+	ls, err := s.st.Listens(r.Context(), q)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"listens": ls})
+}
+
+func (s *Server) handleAddListens(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+	if err != nil {
+		apiError(w, 400, "bad body")
+		return
+	}
+	var ins []store.ListenInput
+	if t := strings.TrimSpace(string(body)); strings.HasPrefix(t, "[") {
+		err = json.Unmarshal(body, &ins)
+	} else {
+		var one store.ListenInput
+		err = json.Unmarshal(body, &one)
+		ins = []store.ListenInput{one}
+	}
+	if err != nil {
+		apiError(w, 400, "invalid JSON: "+err.Error())
+		return
+	}
+	for i := range ins {
+		ins[i].Source = "api"
+		if err := ins[i].Clean(); err != nil {
+			apiError(w, 400, fmt.Sprintf("listen %d: %v", i, err))
+			return
+		}
+	}
+	n, err := s.st.AddListens(r.Context(), ins)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	s.st.ClearNowPlaying(r.Context())
+	s.enr.Wake()
+	writeJSON(w, 200, map[string]any{"accepted": n, "duplicates": len(ins) - n})
+}
+
+func (s *Server) handleDeleteListen(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		apiError(w, 400, "bad id")
+		return
+	}
+	found, err := s.st.DeleteListen(r.Context(), id)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	if !found {
+		apiError(w, 404, "not found")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) handleNowPlaying(w http.ResponseWriter, r *http.Request) {
+	np, err := s.st.NowPlaying(r.Context())
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"playing": np})
+}
+
+func (s *Server) handleSetNowPlaying(w http.ResponseWriter, r *http.Request) {
+	var in store.ListenInput
+	if err := decodeBody(r, &in); err != nil {
+		apiError(w, 400, "invalid JSON")
+		return
+	}
+	if err := s.st.SetNowPlaying(r.Context(), in); err != nil {
+		apiError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// ---- stats -----------------------------------------------------------------
+
+func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
+	s.cachedJSON(w, r, func() (any, error) {
+		rg, err := s.rangeFrom(r)
+		if err != nil {
+			return nil, err
+		}
+		return s.st.Overview(r.Context(), rg)
+	})
+}
+
+func (s *Server) handleTop(w http.ResponseWriter, r *http.Request) {
+	kind := r.PathValue("kind")
+	if kind != "artists" && kind != "albums" && kind != "tracks" {
+		apiError(w, 404, "kind must be artists, albums or tracks")
+		return
+	}
+	s.cachedJSON(w, r, func() (any, error) {
+		rg, err := s.rangeFrom(r)
+		if err != nil {
+			return nil, err
+		}
+		limit := int(qInt(r, "limit", 10))
+		if limit < 1 || limit > 500 {
+			limit = 10
+		}
+		return s.st.Top(r.Context(), kind, rg, limit, int(qInt(r, "offset", 0)))
+	})
+}
+
+func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
+	s.cachedJSON(w, r, func() (any, error) {
+		rg, err := s.rangeFrom(r)
+		if err != nil {
+			return nil, err
+		}
+		unit := r.URL.Query().Get("unit")
+		switch unit {
+		case "", "hour", "day", "week", "month", "year":
+		default:
+			return nil, rangeError{fmt.Errorf("bad unit")}
+		}
+		return s.st.Timeline(r.Context(), rg, unit, "", 0)
+	})
+}
+
+func (s *Server) handleClock(w http.ResponseWriter, r *http.Request) {
+	s.cachedJSON(w, r, func() (any, error) {
+		rg, err := s.rangeFrom(r)
+		if err != nil {
+			return nil, err
+		}
+		return s.st.Clock(r.Context(), rg)
+	})
+}
+
+func (s *Server) handleDiscoveries(w http.ResponseWriter, r *http.Request) {
+	s.cachedJSON(w, r, func() (any, error) {
+		rg, err := s.rangeFrom(r)
+		if err != nil {
+			return nil, err
+		}
+		limit := int(qInt(r, "limit", 24))
+		if limit < 1 || limit > 200 {
+			limit = 24
+		}
+		return s.st.Discoveries(r.Context(), rg, limit)
+	})
+}
+
+// ---- library ---------------------------------------------------------------
+
+func (s *Server) entityExtras(ctx context.Context, col string, id int64) map[string]any {
+	out := map[string]any{}
+	if es, err := s.st.EntityStats(ctx, col, id); err == nil {
+		out["stats"] = es
+	}
+	if rg, err := s.st.EntityRange(col, id); err == nil {
+		if tl, err := s.st.Timeline(ctx, rg, "", col, id); err == nil {
+			out["timeline"] = tl
+		}
+	}
+	q := store.ListenQuery{Limit: 20}
+	switch col {
+	case "artist_id":
+		q.ArtistID = id
+	case "album_id":
+		q.AlbumID = id
+	case "track_id":
+		q.TrackID = id
+	}
+	if ls, err := s.st.Listens(ctx, q); err == nil {
+		out["recent"] = ls
+	}
+	return out
+}
+
+func (s *Server) handleArtist(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		apiError(w, 400, "bad id")
+		return
+	}
+	s.cachedJSON(w, r, func() (any, error) {
+		a, err := s.st.Artist(r.Context(), id)
+		if err != nil {
+			return nil, err
+		}
+		if _, enriched, _ := s.st.ArtistTarget(id); !enriched {
+			s.enr.Request("artist", id)
+		}
+		out := s.entityExtras(r.Context(), "artist_id", id)
+		out["artist"] = a
+		out["albums"], _ = s.st.ArtistAlbums(r.Context(), id)
+		out["tracks"], _ = s.st.ArtistTracks(r.Context(), id, 50)
+		_, err = os.Stat(s.enr.ImagePath("artist", id, "bg"))
+		out["has_background"] = err == nil
+		return out, nil
+	})
+}
+
+func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		apiError(w, 400, "bad id")
+		return
+	}
+	s.cachedJSON(w, r, func() (any, error) {
+		a, err := s.st.Album(r.Context(), id)
+		if err != nil {
+			return nil, err
+		}
+		if _, enriched, _ := s.st.AlbumTarget(id); !enriched {
+			s.enr.Request("album", id)
+		}
+		out := s.entityExtras(r.Context(), "album_id", id)
+		out["album"] = a
+		out["tracks"], _ = s.st.AlbumTracks(r.Context(), id)
+		return out, nil
+	})
+}
+
+func (s *Server) handleTrack(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		apiError(w, 400, "bad id")
+		return
+	}
+	s.cachedJSON(w, r, func() (any, error) {
+		t, err := s.st.Track(r.Context(), id)
+		if err != nil {
+			return nil, err
+		}
+		out := s.entityExtras(r.Context(), "track_id", id)
+		out["track"] = t
+		return out, nil
+	})
+}
+
+func (s *Server) handleRefresh(kind string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(r)
+		if !ok {
+			apiError(w, 400, "bad id")
+			return
+		}
+		if err := s.st.ResetEnrichment(kind, id); err != nil {
+			serverError(w, err)
+			return
+		}
+		s.enr.Request(kind, id)
+		writeJSON(w, 202, map[string]any{"ok": true})
+	}
+}
+
+func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q == "" {
+		writeJSON(w, 200, store.SearchResult{Artists: []store.Artist{}, Albums: []store.Album{}, Tracks: []store.Track{}})
+		return
+	}
+	res, err := s.st.Search(r.Context(), q, int(qInt(r, "limit", 8)))
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	writeJSON(w, 200, res)
+}
+
+// ---- loved -----------------------------------------------------------------
+
+func (s *Server) handleLoved(w http.ResponseWriter, r *http.Request) {
+	limit := int(qInt(r, "limit", 50))
+	if limit < 1 || limit > 500 {
+		limit = 50
+	}
+	ts, total, err := s.st.Loved(r.Context(), limit, int(qInt(r, "offset", 0)))
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"tracks": ts, "total": total})
+}
+
+func (s *Server) handleLove(loved bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(r)
+		if !ok {
+			apiError(w, 400, "bad id")
+			return
+		}
+		if err := s.st.SetLoved(r.Context(), id, loved, 0); err != nil {
+			serverError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"loved": loved})
+	}
+}
+
+// ---- imports ---------------------------------------------------------------
+
+func (s *Server) handleJobs(w http.ResponseWriter, r *http.Request) {
+	jobs, err := s.st.Jobs(20)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"jobs": jobs})
+}
+
+type importReq struct {
+	User        string `json:"user"`
+	Token       string `json:"token"`
+	BaseURL     string `json:"base_url"`
+	Listens     *bool  `json:"listens"`
+	Loved       *bool  `json:"loved"`
+	Incremental bool   `json:"incremental"` // only import listens newer than the newest one from this source
+	Since       int64  `json:"since"`
+}
+
+func (q importReq) flags() (bool, bool) {
+	l, v := true, true
+	if q.Listens != nil {
+		l = *q.Listens
+	}
+	if q.Loved != nil {
+		v = *q.Loved
+	}
+	return l, v
+}
+
+func (s *Server) handleImportLastFM(w http.ResponseWriter, r *http.Request) {
+	var q importReq
+	if err := decodeBody(r, &q); err != nil {
+		apiError(w, 400, "invalid JSON")
+		return
+	}
+	l, v := q.flags()
+	since := q.Since
+	if q.Incremental {
+		since = s.st.LatestListen(r.Context(), "lastfm")
+	}
+	id, err := s.imp.StartLastFM(importer.LastFMParams{User: q.User, Since: since, Listens: l, Loved: v})
+	if err != nil {
+		apiError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 202, map[string]any{"job": id})
+}
+
+func (s *Server) handleImportLB(w http.ResponseWriter, r *http.Request) {
+	var q importReq
+	if err := decodeBody(r, &q); err != nil {
+		apiError(w, 400, "invalid JSON")
+		return
+	}
+	l, v := q.flags()
+	since := q.Since
+	if q.Incremental {
+		since = s.st.LatestListen(r.Context(), "listenbrainz")
+	}
+	id, err := s.imp.StartListenBrainz(importer.ListenBrainzParams{User: q.User, Token: q.Token, BaseURL: q.BaseURL, Since: since, Listens: l, Loved: v})
+	if err != nil {
+		apiError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 202, map[string]any{"job": id})
+}
+
+func (s *Server) handleImportFile(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<30)
+	mr, err := r.MultipartReader()
+	if err != nil {
+		apiError(w, 400, "multipart upload with a 'file' field expected")
+		return
+	}
+	for {
+		part, err := mr.NextPart()
+		if err != nil {
+			apiError(w, 400, "no file uploaded")
+			return
+		}
+		if part.FormName() != "file" {
+			continue
+		}
+		os.MkdirAll(s.tmpDir, 0o755)
+		f, err := os.CreateTemp(s.tmpDir, "upload-*")
+		if err != nil {
+			serverError(w, err)
+			return
+		}
+		_, err = io.Copy(f, part)
+		f.Close()
+		if err != nil {
+			os.Remove(f.Name())
+			apiError(w, 400, "upload failed: "+err.Error())
+			return
+		}
+		id, err := s.imp.StartFile(f.Name(), filepath.Base(part.FileName()))
+		if err != nil {
+			os.Remove(f.Name())
+			serverError(w, err)
+			return
+		}
+		writeJSON(w, 202, map[string]any{"job": id})
+		return
+	}
+}
+
+func (s *Server) handleCancelImport(w http.ResponseWriter, r *http.Request) {
+	id, _ := pathID(r)
+	writeJSON(w, 200, map[string]any{"cancelled": s.imp.Cancel(id)})
+}
+
+// ---- settings --------------------------------------------------------------
+
+var settingKeys = []string{"lastfm_key", "fanart_key", "timezone", "public", "wiki_lang", "enrich_disabled", "username", "library_paths"}
+
+func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
+	out := map[string]any{}
+	for _, k := range settingKeys {
+		out[k] = s.st.Setting(k)
+	}
+	out["password_set"] = s.passwordSet()
+	writeJSON(w, 200, out)
+}
+
+func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
+	var body map[string]*string
+	if err := decodeBody(r, &body); err != nil {
+		apiError(w, 400, "invalid JSON")
+		return
+	}
+	for _, k := range settingKeys {
+		v, ok := body[k]
+		if !ok || v == nil {
+			continue
+		}
+		val := strings.TrimSpace(*v)
+		if k == "library_paths" {
+			var keep []string
+			for _, line := range strings.Split(val, "\n") {
+				if line = strings.TrimSpace(line); line != "" {
+					if !filepath.IsAbs(line) {
+						apiError(w, 400, "library folders must be absolute paths: "+line)
+						return
+					}
+					keep = append(keep, filepath.Clean(line))
+				}
+			}
+			val = strings.Join(keep, "\n")
+		}
+		switch k {
+		case "timezone":
+			if val != "" {
+				loc, err := time.LoadLocation(val)
+				if err != nil {
+					apiError(w, 400, "unknown time zone "+val)
+					return
+				}
+				s.st.SetLocation(loc)
+			}
+		case "username":
+			if val == "" || strings.ContainsAny(val, "/ ?#") {
+				apiError(w, 400, "invalid username")
+				return
+			}
+		}
+		if err := s.st.SetSetting(k, val); err != nil {
+			serverError(w, err)
+			return
+		}
+	}
+	if pw, ok := body["password"]; ok && pw != nil {
+		hash := ""
+		if *pw != "" {
+			if len(*pw) < 6 {
+				apiError(w, 400, "password must have at least 6 characters")
+				return
+			}
+			hash = HashPassword(*pw)
+		}
+		s.st.SetSetting("password_hash", hash)
+		if hash != "" {
+			s.setSession(w, r)
+		}
+	}
+	s.enr.Wake()
+	s.handleSettings(w, r)
+}
+
+func (s *Server) handleTokens(w http.ResponseWriter, r *http.Request) {
+	ts, err := s.st.Tokens()
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"tokens": ts})
+}
+
+func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name string `json:"name"`
+	}
+	decodeBody(r, &body)
+	if body.Name == "" {
+		body.Name = "client"
+	}
+	tok, err := s.st.CreateToken(body.Name)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	writeJSON(w, 201, map[string]any{"token": tok, "name": body.Name})
+}
+
+func (s *Server) handleDeleteToken(w http.ResponseWriter, r *http.Request) {
+	if err := s.st.DeleteToken(r.PathValue("token")); err != nil {
+		serverError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) handleEnrichStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, map[string]any{"counts": s.st.EnrichStatus(), "worker": s.enr.Status()})
+}
+
+func (s *Server) handleLibrary(w http.ResponseWriter, r *http.Request) {
+	albums, covers, embedded := s.st.LibraryCount()
+	writeJSON(w, 200, map[string]any{"roots": s.lib.Roots(), "albums": albums, "cover_files": covers, "embedded": embedded})
+}
+
+func (s *Server) handleLibraryScan(w http.ResponseWriter, r *http.Request) {
+	if len(s.lib.Roots()) == 0 {
+		apiError(w, 400, "add a library folder first")
+		return
+	}
+	for _, root := range s.lib.Roots() {
+		if st, err := os.Stat(root); err != nil || !st.IsDir() {
+			apiError(w, 400, "not a readable folder: "+root)
+			return
+		}
+	}
+	go s.libRun()
+	writeJSON(w, 202, map[string]any{"ok": true})
+}
+
+func (s *Server) handleEnrichRetry(w http.ResponseWriter, r *http.Request) {
+	if err := s.st.ResetEnrichment("missing", 0); err != nil {
+		serverError(w, err)
+		return
+	}
+	s.enr.Wake()
+	writeJSON(w, 202, map[string]any{"ok": true})
+}

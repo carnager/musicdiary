@@ -1,0 +1,4 @@
+musicdiary
+/data/
+*.db
+*.db-*
