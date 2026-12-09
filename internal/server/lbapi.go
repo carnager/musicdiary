@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"musicdiary/internal/lb"
+	"musicdiary/internal/relay"
 	"musicdiary/internal/store"
 )
 
@@ -115,12 +116,20 @@ func (s *Server) lbSubmit(w http.ResponseWriter, r *http.Request) {
 		lbErr(w, 400, "JSON document should contain exactly one listen for this listen_type.")
 		return
 	}
+	// The submitted track metadata, verbatim, for the relay.
+	var raw struct {
+		Payload []struct {
+			TrackMetadata json.RawMessage `json:"track_metadata"`
+		} `json:"payload"`
+	}
+	json.Unmarshal(body, &raw)
 	if req.ListenType == "playing_now" {
 		in := req.Payload[0].ToInput("listenbrainz-api")
 		if err := s.st.SetNowPlaying(r.Context(), in); err != nil {
 			lbErr(w, 400, err.Error())
 			return
 		}
+		s.rel.NowPlaying(raw.Payload[0].TrackMetadata)
 		writeJSON(w, 200, map[string]any{"status": "ok"})
 		return
 	}
@@ -144,6 +153,11 @@ func (s *Server) lbSubmit(w http.ResponseWriter, r *http.Request) {
 	if req.ListenType == "single" {
 		s.st.SettleNowPlaying(r.Context(), ins)
 	}
+	rl := make([]relay.Listen, len(ins))
+	for i, in := range ins {
+		rl[i] = relay.Listen{ListenedAt: in.ListenedAt, TrackMetadata: raw.Payload[i].TrackMetadata}
+	}
+	s.rel.Enqueue(r.Context(), rl)
 	s.enr.Wake()
 	writeJSON(w, 200, map[string]any{"status": "ok"})
 }

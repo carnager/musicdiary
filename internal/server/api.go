@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"musicdiary/internal/importer"
+	"musicdiary/internal/relay"
 	"musicdiary/internal/store"
 )
 
@@ -64,6 +65,10 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/tokens/{token}", s.write(s.handleDeleteToken))
 	m.HandleFunc("GET /api/enrich", s.read(s.handleEnrichStatus))
 	m.HandleFunc("POST /api/enrich/retry", s.write(s.handleEnrichRetry))
+	m.HandleFunc("GET /api/relay", s.write(s.handleRelayStatus))
+	m.HandleFunc("POST /api/relay/test", s.write(s.handleRelayTest))
+	m.HandleFunc("POST /api/relay/retry", s.write(s.handleRelayRetry))
+	m.HandleFunc("DELETE /api/relay/queue", s.write(s.handleRelayClear))
 
 	// images
 	m.HandleFunc("GET /img/{kind}/{id}", s.read(s.handleImage))
@@ -143,6 +148,11 @@ func (s *Server) handleAddListens(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.st.SettleNowPlaying(r.Context(), ins)
+	rl := make([]relay.Listen, len(ins))
+	for i, in := range ins {
+		rl[i] = relay.FromInput(in)
+	}
+	s.rel.Enqueue(r.Context(), rl)
 	s.enr.Wake()
 	writeJSON(w, 200, map[string]any{"accepted": n, "duplicates": len(ins) - n})
 }
@@ -184,6 +194,7 @@ func (s *Server) handleSetNowPlaying(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, err.Error())
 		return
 	}
+	s.rel.NowPlaying(relay.FromInput(in).TrackMetadata)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -524,7 +535,7 @@ func (s *Server) handleCancelImport(w http.ResponseWriter, r *http.Request) {
 
 // ---- settings --------------------------------------------------------------
 
-var settingKeys = []string{"lastfm_key", "fanart_key", "timezone", "public", "wiki_lang", "enrich_disabled", "username"}
+var settingKeys = []string{"lastfm_key", "fanart_key", "timezone", "public", "wiki_lang", "enrich_disabled", "username", relay.KeyEnabled, relay.KeyURL, relay.KeyToken}
 
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{}
@@ -557,6 +568,11 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 				}
 				s.st.SetLocation(loc)
 			}
+		case relay.KeyURL:
+			if val != "" && !strings.HasPrefix(val, "https://") && !strings.HasPrefix(val, "http://") {
+				apiError(w, 400, "relay URL must start with http:// or https://")
+				return
+			}
 		case "username":
 			if val == "" || strings.ContainsAny(val, "/ ?#") {
 				apiError(w, 400, "invalid username")
@@ -583,6 +599,7 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.enr.Wake()
+	s.rel.Wake()
 	s.handleSettings(w, r)
 }
 
@@ -630,4 +647,52 @@ func (s *Server) handleEnrichRetry(w http.ResponseWriter, r *http.Request) {
 	}
 	s.enr.Wake()
 	writeJSON(w, 202, map[string]any{"ok": true})
+}
+
+func (s *Server) handleRelayStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, s.rel.Status(r.Context()))
+}
+
+// handleRelayTest checks a token, taken from the body or the saved settings.
+func (s *Server) handleRelayTest(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		URL   *string `json:"url"`
+		Token *string `json:"token"`
+	}
+	decodeBody(r, &body)
+	u, tok := s.st.Setting(relay.KeyURL), s.st.Setting(relay.KeyToken)
+	if body.URL != nil {
+		u = strings.TrimSpace(*body.URL)
+	}
+	if body.Token != nil {
+		tok = strings.TrimSpace(*body.Token)
+	}
+	if tok == "" {
+		apiError(w, 400, "no token")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	user, err := s.rel.Validate(ctx, u, tok)
+	if err != nil {
+		apiError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"user_name": user})
+}
+
+func (s *Server) handleRelayRetry(w http.ResponseWriter, r *http.Request) {
+	if err := s.rel.Retry(r.Context()); err != nil {
+		serverError(w, err)
+		return
+	}
+	writeJSON(w, 202, map[string]any{"ok": true})
+}
+
+func (s *Server) handleRelayClear(w http.ResponseWriter, r *http.Request) {
+	if err := s.st.ClearRelay(r.Context()); err != nil {
+		serverError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
 }

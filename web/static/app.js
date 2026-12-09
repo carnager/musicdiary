@@ -778,7 +778,7 @@ async function pageImport(view) {
 }
 
 async function pageSettings(view) {
-  const [s, tokens, enr] = await Promise.all([api('/api/settings'), api('/api/tokens'), api('/api/enrich')]);
+  const [s, tokens, enr, rel] = await Promise.all([api('/api/settings'), api('/api/tokens'), api('/api/enrich'), api('/api/relay')]);
   const origin = location.origin;
   let zones = [];
   try { zones = Intl.supportedValuesOf('timeZone'); } catch { }
@@ -838,7 +838,16 @@ curl -X POST ${origin}/api/listens -H "Authorization: Token YOUR_TOKEN" \\
 
 # stats
 curl "${origin}/api/stats/top/artists?period=month&limit=10" -H "Authorization: Token YOUR_TOKEN"</pre></details>
-    </section>`.s;
+    </section>
+    <form class="section card" id="f-relay" style="display:flex;flex-direction:column;gap:14px">
+      <h3>Relay to ListenBrainz</h3>
+      <div class="muted small">Forwards every scrobble and now-playing update this server receives to ListenBrainz (or another ListenBrainz compatible server). Imports are not relayed. Listens that cannot be delivered are kept and retried.</div>
+      <label class="check"><input type="checkbox" name="relay_enabled" ${s.relay_enabled === '1' ? raw('checked') : ''}> Relay scrobbles</label>
+      <label class="field">User token <span class="hint">from <a href="https://listenbrainz.org/settings/" target="_blank" rel="noopener">your ListenBrainz settings</a></span><input type="password" name="relay_token" value="${s.relay_token}" autocomplete="off"></label>
+      <label class="field">Server <span class="hint">leave empty for listenbrainz.org</span><input type="text" name="relay_url" value="${s.relay_url}" placeholder="https://api.listenbrainz.org" autocomplete="off"></label>
+      <div class="faint small">${rel.enabled ? html`${fmt(rel.pending)} waiting${rel.last_sent ? html` · last delivery ${ago(rel.last_sent)}` : ''}${rel.error ? html`<br>Last error: ${rel.error}` : ''}` : (rel.pending ? html`Disabled, ${fmt(rel.pending)} listens waiting` : 'Disabled')}</div>
+      <div class="row wrap"><button class="primary">Save</button><button type="button" class="btn" id="relay-test">Test token</button>${rel.pending ? html`<button type="button" class="ghost" id="relay-retry">Retry now</button><button type="button" class="danger" id="relay-clear">Discard queue</button>` : ''}</div>
+    </form>`.s;
   const save = async (body) => {
     try { await api('/api/settings', { method: 'PUT', body }); toast('Saved'); await refreshMe(); }
     catch (err) { toast(err.message, true); }
@@ -851,6 +860,19 @@ curl "${origin}/api/stats/top/artists?period=month&limit=10" -H "Authorization: 
     e.preventDefault(); const f = new FormData(e.target);
     save({ fanart_key: f.get('fanart_key'), lastfm_key: f.get('lastfm_key'), enrich_disabled: f.get('enrich') ? '0' : '1' });
   });
+  $('#f-relay', view).addEventListener('submit', async (e) => {
+    e.preventDefault(); const f = new FormData(e.target);
+    await save({ relay_enabled: f.get('relay_enabled') ? '1' : '0', relay_token: f.get('relay_token'), relay_url: f.get('relay_url') }); render();
+  });
+  $('#relay-test', view).addEventListener('click', async () => {
+    const f = new FormData($('#f-relay', view));
+    try { const r = await api('/api/relay/test', { method: 'POST', body: { token: f.get('relay_token'), url: f.get('relay_url') } }); toast(`Token valid for ${r.user_name}`); }
+    catch (err) { toast(err.message, true); }
+  });
+  const rr = $('#relay-retry', view);
+  rr && rr.addEventListener('click', async () => { await api('/api/relay/retry', { method: 'POST' }); toast('Retrying'); setTimeout(render, 2000); });
+  const rc = $('#relay-clear', view);
+  rc && rc.addEventListener('click', async () => { if (confirm('Discard all listens waiting to be relayed?')) { await api('/api/relay/queue', { method: 'DELETE' }); render(); } });
   $('#f-pw', view).addEventListener('submit', async (e) => {
     e.preventDefault(); const f = new FormData(e.target);
     await save({ password: f.get('password') }); render();

@@ -18,6 +18,7 @@ import (
 
 	"musicdiary/internal/enrich"
 	"musicdiary/internal/importer"
+	"musicdiary/internal/relay"
 	"musicdiary/internal/server"
 	"musicdiary/internal/store"
 	"musicdiary/web"
@@ -155,11 +156,13 @@ func serve(st *store.Store, listen, dataDir string) {
 	enr := enrich.New(st, filepath.Join(dataDir, "images"))
 	go enr.Run(ctx)
 	imp := importer.NewManager(st, enr.Wake)
+	rel := relay.New(st)
+	go rel.Run(ctx)
 
 	static, _ := fs.Sub(web.FS, "static")
 	srv := &http.Server{
 		Addr:              listen,
-		Handler:           server.New(st, enr, imp, static, version, filepath.Join(dataDir, "tmp")),
+		Handler:           server.New(st, enr, imp, rel, static, version, filepath.Join(dataDir, "tmp")),
 		ReadHeaderTimeout: 15 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}

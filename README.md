@@ -50,6 +50,15 @@ Point any client with a custom ListenBrainz URL (Navidrome, Jellyfin, Pano
 Scrobbler, Web Scrobbler, multi-scrobbler, mpdscribble, …) at
 `https://your-host/` and use a token from Settings.
 
+### Relaying to ListenBrainz
+
+Under **Settings → Relay to ListenBrainz**, enter your ListenBrainz user token
+and switch on relaying. Every scrobble and now-playing update that reaches
+musicdiary (ListenBrainz API or native API) is then forwarded to
+listenbrainz.org, or to another ListenBrainz-compatible server if you set one.
+Imports are not relayed. Listens are queued in the database and retried with
+backoff, so outages and restarts don't lose them.
+
 Implemented ListenBrainz endpoints:
 
 | Endpoint | |
@@ -90,6 +99,7 @@ POST   /api/imports/listenbrainz   {"user","token","listens","loved","incrementa
 POST   /api/imports/file           multipart "file"
 GET    /api/imports                DELETE /api/imports/{id}
 GET|PUT /api/settings, GET|POST|DELETE /api/tokens
+GET    /api/relay                  POST /api/relay/test, /api/relay/retry, DELETE /api/relay/queue
 GET    /img/{artist|album}/{id}    cached artwork (?v=bg for artist backgrounds)
 ```
 

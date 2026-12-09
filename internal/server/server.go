@@ -18,6 +18,7 @@ import (
 
 	"musicdiary/internal/enrich"
 	"musicdiary/internal/importer"
+	"musicdiary/internal/relay"
 	"musicdiary/internal/store"
 )
 
@@ -25,6 +26,7 @@ type Server struct {
 	st      *store.Store
 	enr     *enrich.Enricher
 	imp     *importer.Manager
+	rel     *relay.Relay
 	static  fs.FS
 	version string
 	tmpDir  string
@@ -42,8 +44,8 @@ type cached struct {
 	body []byte
 }
 
-func New(st *store.Store, enr *enrich.Enricher, imp *importer.Manager, static fs.FS, version, tmpDir string) *Server {
-	s := &Server{st: st, enr: enr, imp: imp, static: static, version: version, tmpDir: tmpDir, mux: http.NewServeMux(), cache: map[string]cached{}}
+func New(st *store.Store, enr *enrich.Enricher, imp *importer.Manager, rel *relay.Relay, static fs.FS, version, tmpDir string) *Server {
+	s := &Server{st: st, enr: enr, imp: imp, rel: rel, static: static, version: version, tmpDir: tmpDir, mux: http.NewServeMux(), cache: map[string]cached{}}
 	s.routes()
 	return s
 }

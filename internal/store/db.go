@@ -202,6 +202,14 @@ CREATE TABLE IF NOT EXISTS import_jobs (
 	started_at  INTEGER NOT NULL,
 	finished_at INTEGER
 );
+
+CREATE TABLE IF NOT EXISTS relay_queue (
+	id         INTEGER PRIMARY KEY,
+	payload    TEXT NOT NULL,   -- one ListenBrainz listen as JSON
+	created_at INTEGER NOT NULL,
+	attempts   INTEGER NOT NULL DEFAULT 0,
+	next_try   INTEGER NOT NULL DEFAULT 0
+);
 `
 
 // Open opens (and migrates) the database at path.
