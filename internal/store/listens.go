@@ -249,6 +249,10 @@ func (s *Store) AddListens(ctx context.Context, ins []ListenInput) (added int, e
 	return
 }
 
+// nowPlayingDefault is how long a now-playing entry lasts when the track
+// duration is unknown.
+const nowPlayingDefault = 600
+
 // SetNowPlaying records the currently playing track. It expires after the
 // track duration (or 10 minutes when unknown).
 func (s *Store) SetNowPlaying(ctx context.Context, in ListenInput) error {
@@ -262,7 +266,7 @@ func (s *Store) SetNowPlaying(ctx context.Context, in ListenInput) error {
 			return err
 		}
 		now := time.Now().Unix()
-		exp := now + 600
+		exp := now + nowPlayingDefault
 		if in.DurationMs > 0 {
 			exp = now + in.DurationMs/1000 + 30
 		}
@@ -304,10 +308,47 @@ func (s *Store) NowPlaying(ctx context.Context) (*NowPlaying, error) {
 	return &np, nil
 }
 
-func (s *Store) ClearNowPlaying(ctx context.Context) error {
-	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`DELETE FROM now_playing`)
+// SettleNowPlaying updates the now-playing entry after listens came in.
+// Scrobblers submit a listen while the track is still playing (at half its
+// length or after 4 minutes), so a listen of the playing track keeps it; only
+// a listen of a track that started later ends it. Without a submission it
+// runs out with the track's duration.
+func (s *Store) SettleNowPlaying(ctx context.Context, ins []ListenInput) error {
+	var npTrack, started, expires int64
+	err := s.db.QueryRowContext(ctx, `SELECT track_id, started_at, expires_at FROM now_playing WHERE id=1`).Scan(&npTrack, &started, &expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
 		return err
+	}
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		r := NewResolver(tx)
+		for i := range ins {
+			in := ins[i]
+			if in.Clean() != nil {
+				continue
+			}
+			_, _, trackID, err := r.Resolve(&in)
+			if err != nil {
+				return err
+			}
+			if trackID == npTrack {
+				// the duration may only come with the listen
+				if in.DurationMs > 0 && expires == started+nowPlayingDefault {
+					_, err = tx.Exec(`UPDATE now_playing SET expires_at=? WHERE id=1 AND track_id=?`, started+in.DurationMs/1000+30, npTrack)
+					if err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			if in.ListenedAt > started {
+				_, err = tx.Exec(`DELETE FROM now_playing WHERE id=1 AND track_id=? AND started_at=?`, npTrack, started)
+				return err
+			}
+		}
+		return nil
 	})
 }
 

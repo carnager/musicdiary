@@ -142,7 +142,7 @@ func (s *Server) lbSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.ListenType == "single" {
-		s.st.ClearNowPlaying(r.Context())
+		s.st.SettleNowPlaying(r.Context(), ins)
 	}
 	s.enr.Wake()
 	writeJSON(w, 200, map[string]any{"status": "ok"})

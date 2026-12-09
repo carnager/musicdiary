@@ -142,7 +142,7 @@ func (s *Server) handleAddListens(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
-	s.st.ClearNowPlaying(r.Context())
+	s.st.SettleNowPlaying(r.Context(), ins)
 	s.enr.Wake()
 	writeJSON(w, 200, map[string]any{"accepted": n, "duplicates": len(ins) - n})
 }
