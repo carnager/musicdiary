@@ -1,0 +1,55 @@
+# A tag vX.Y.Z (matching main.go and nix/package.nix) makes a GitHub release
+# with static binaries.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag against main.go and nix/package.nix
+        run: |
+          main_ver=$(sed -n 's/^var version = "\(.*\)"/\1/p' main.go)
+          nix_ver=$(sed -n 's/^ *version = "\(.*\)";/\1/p' nix/package.nix)
+          test "v$main_ver" = "$GITHUB_REF_NAME" || {
+            echo "tag $GITHUB_REF_NAME, main.go $main_ver"; exit 1; }
+          test "v$nix_ver" = "$GITHUB_REF_NAME" || {
+            echo "tag $GITHUB_REF_NAME, nix/package.nix $nix_ver"; exit 1; }
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        env:
+          CGO_ENABLED: "0"
+        run: go test ./...
+
+      - name: Build and pack
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          for pair in amd64:x86_64 arm64:aarch64; do
+            goarch=${pair%%:*}
+            arch=${pair##*:}
+            name=musicdiary-$GITHUB_REF_NAME-linux-$arch
+            mkdir "$name"
+            GOOS=linux GOARCH=$goarch go build -trimpath -ldflags="-s -w -X main.version=$version" -o "$name/musicdiary" .
+            cp packaging/arch/musicdiary.service packaging/arch/musicdiary.user.service packaging/arch/musicdiary.conf README.md LICENSE "$name/"
+            tar czf "$name.tar.gz" "$name"
+            sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          done
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: musicdiary-*.tar.gz*

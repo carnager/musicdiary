@@ -44,6 +44,39 @@ in `~/.config/musicdiary/env`:
 systemctl --user enable --now musicdiary
 ```
 
+### Release binaries
+
+Each [release](https://github.com/carnager/musicdiary/releases) includes static
+`musicdiary` binaries for `x86_64` and `aarch64` Linux, along with systemd
+units and `musicdiary.conf`.
+
+### Nix
+
+The flake provides the `musicdiary` package, an overlay, and modules for NixOS
+and Home Manager. Pin a release with `github:carnager/musicdiary/v1.1.1`:
+
+```nix
+# flake.nix
+inputs.musicdiary.url = "github:carnager/musicdiary";
+
+# NixOS: a system service as user `musicdiary`, data in /var/lib/musicdiary
+imports = [ inputs.musicdiary.nixosModules.default ];
+services.musicdiary = {
+  enable = true;
+  listen = "127.0.0.1:8420";
+  timezone = "Europe/Berlin";
+  username = "me";
+  environmentFile = "/run/secrets/musicdiary.env";
+};
+
+# or Home Manager: a user service, data in ~/.local/share/musicdiary
+imports = [ inputs.musicdiary.homeManagerModules.default ];
+services.musicdiary.enable = true;
+```
+
+Create a token for the system service with
+`sudo -u musicdiary MD_DATA=/var/lib/musicdiary musicdiary token`.
+
 ## Scrobbling
 
 Point any client with a custom ListenBrainz URL (Navidrome, Jellyfin, Pano

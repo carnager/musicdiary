@@ -1,6 +1,6 @@
 module musicdiary
 
-go 1.27.5
+go 1.27.0
 
 require modernc.org/sqlite v1.64.0
 
