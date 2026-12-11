@@ -125,11 +125,11 @@ function periodControl(range, q) {
   const rolling = ROLLING.some(([k]) => k === cur);
   return html`<div class="period">
     <div class="seg">${PERIODS.map(([k, l]) => html`<button data-go="${link({ period: k, date: null, from: null, to: null })}" data-period="${k}" class="${cur === k ? 'on' : ''}">${l}</button>`)}</div>
-    <select class="period-more" aria-label="More periods">
+    <select class="period-more${rolling ? ' on' : ''}" aria-label="More periods">
       <option value="">${rolling ? '' : 'More…'}</option>
       ${ROLLING.map(([k, l]) => html`<option value="${k}" ${cur === k ? raw('selected') : ''}>${l}</option>`)}
     </select>
-    ${cur === 'custom' ? html`<span class="row"><input type="date" class="cf" value="${q.get('from') || ''}"> – <input type="date" class="ct" value="${q.get('to') || ''}"><button class="small btn apply-custom">Apply</button></span>` : ''}
+    ${cur === 'custom' ? html`<span class="row period-custom"><input type="date" class="cf" value="${q.get('from') || ''}"><span class="faint">–</span><input type="date" class="ct" value="${q.get('to') || ''}"><button class="small btn apply-custom">Apply</button></span>` : ''}
     ${range.prev ? html`<span class="period-nav">
       <button class="icon-btn" data-go="${link({ date: range.prev })}" title="Previous">${raw(icons.left)}</button>
       <button class="icon-btn" ${range.next ? raw(`data-go="${esc(link({ date: range.next }))}"`) : raw('disabled')} title="Next">${raw(icons.right)}</button>
@@ -268,15 +268,17 @@ document.addEventListener('mouseover', (e) => {
 window.addEventListener('scroll', () => ($('#tip').hidden = true), { passive: true });
 
 // ---------------------------------------------------------------- shared pieces
-function delta(cur, prev) {
+function delta(cur, prev, prevLabel) {
   if (prev === undefined || prev === null) return '';
-  if (!prev) return cur ? html`<span class="up">new</span> vs previous` : html`no change`;
+  const tip = prevLabel !== undefined ? `Previous period: ${prevLabel}` : 'vs previous period';
+  if (!prev) return cur ? html`<span class="delta up" title="${tip}">new</span>` : html`<span class="delta" title="${tip}">0%</span>`;
   const d = (cur - prev) / prev;
-  if (Math.abs(d) < 0.005) return html`± 0% vs previous`;
-  return html`<span class="${d > 0 ? 'up' : 'down'}">${d > 0 ? '▲' : '▼'} ${Math.abs(d * 100).toFixed(0)}%</span> vs previous`;
+  if (Math.abs(d) < 0.005) return html`<span class="delta" title="${tip}">0%</span>`;
+  const sign = d > 0 ? '+' : '−';
+  return html`<span class="delta ${d > 0 ? 'up' : 'down'}" title="${tip}">${sign}${Math.abs(d * 100).toFixed(0)}%</span>`;
 }
-function statCard(label, value, cur, prev, cls = '') {
-  return html`<div class="stat ${cls}"><div class="label">${label}</div><div class="value">${value}</div><div class="delta">${prev !== undefined ? delta(cur, prev) : raw('&nbsp;')}</div></div>`;
+function statCard(label, value, cur, prev, cls = '', prevLabel) {
+  return html`<div class="stat ${cls}"><div class="label">${label}</div><div class="val-row"><div class="value">${value}</div>${prev !== undefined ? delta(cur, prev, prevLabel) : ''}</div></div>`;
 }
 // "Janelle Monáe feat. Big Boi" with each credited artist linked
 function artistLinks(it, idKey = 'artist_id', nameKey = 'artist') {
@@ -621,12 +623,12 @@ async function pageOverview(view, q) {
     ${periodControl(r, pq)}
   </div>
   <div class="stats">
-    ${statCard('Scrobbles', fmt(c.listens), c.listens, hasPrev ? p.listens : undefined, 'accent')}
-    ${statCard('Listening time', fmtDur(c.seconds), c.seconds, hasPrev ? p.seconds : undefined)}
-    ${statCard('Artists', fmt(c.artists), c.artists, hasPrev ? p.artists : undefined)}
-    ${statCard('Albums', fmt(c.albums), c.albums, hasPrev ? p.albums : undefined)}
-    ${statCard('Tracks', fmt(c.tracks), c.tracks, hasPrev ? p.tracks : undefined)}
-    ${statCard('New artists', fmt(c.new_artists), c.new_artists, hasPrev ? p.new_artists : undefined, 'new')}
+    ${statCard('Scrobbles', fmt(c.listens), c.listens, hasPrev ? p.listens : undefined, '', hasPrev ? fmt(p.listens) : undefined)}
+    ${statCard('Listening time', fmtDur(c.seconds), c.seconds, hasPrev ? p.seconds : undefined, '', hasPrev ? fmtDurText(p.seconds) : undefined)}
+    ${statCard('Artists', fmt(c.artists), c.artists, hasPrev ? p.artists : undefined, '', hasPrev ? fmt(p.artists) : undefined)}
+    ${statCard('Albums', fmt(c.albums), c.albums, hasPrev ? p.albums : undefined, '', hasPrev ? fmt(p.albums) : undefined)}
+    ${statCard('Tracks', fmt(c.tracks), c.tracks, hasPrev ? p.tracks : undefined, '', hasPrev ? fmt(p.tracks) : undefined)}
+    ${statCard('New artists', fmt(c.new_artists), c.new_artists, hasPrev ? p.new_artists : undefined, 'new', hasPrev ? fmt(p.new_artists) : undefined)}
   </div>
   ${noData ? html`<div class="card section">${empty('No listens in this period')}</div>` : html`
   <section class="section card">
@@ -811,14 +813,14 @@ async function pageListens(view, q) {
           <button data-go="${link({ order: null })}" class="${order === 'desc' ? 'on' : ''}">Newest</button>
           <button data-go="${link({ order: 'asc' })}" class="${order === 'asc' ? 'on' : ''}">Oldest</button>
         </div>
-        <form class="row wrap" id="lf-dates">
+        <form class="row wrap date-range" id="lf-dates">
           <input type="date" name="from" value="${from}" aria-label="From date">
           <span class="faint">–</span>
           <input type="date" name="to" value="${to}" aria-label="To date">
           <button class="btn small">Apply</button>
           ${hasDates ? html`<a class="ghost small btn" href="${link({ from: null, to: null })}">Clear dates</a>` : ''}
         </form>
-        ${first.total > 0 ? html`<a class="ghost small btn" href="${exportHref('csv')}" title="Export matching listens as CSV">CSV</a><a class="ghost small btn" href="${exportHref('jsonl')}" title="Export matching listens as ListenBrainz JSONL">JSONL</a>` : ''}
+        ${first.total > 0 ? html`<span class="export-btns"><a class="ghost small btn" href="${exportHref('csv')}" title="Export matching listens as CSV">CSV</a><a class="ghost small btn" href="${exportHref('jsonl')}" title="Export matching listens as ListenBrainz JSONL">JSONL</a></span>` : ''}
       </div>
     </div>
     ${listenFilterBanner(first, q)}
@@ -902,7 +904,7 @@ async function pageDiscoveries(view, q) {
         <div class="progress"><i style="width:${(100 * Math.min(1, d.discovery_rate)).toFixed(1)}%"></i></div>
         <div class="faint small">${plural(d.new_artist_listens, 'scrobble')} of ${fmt(d.total_listens)}</div>
       </div>
-      <div class="stats" style="grid-template-columns:repeat(2,1fr)">
+      <div class="disc-stats">
         ${statCard('New artists', fmt(d.count_artists), 0, undefined, 'new')}
         ${statCard('New albums', fmt(d.count_albums), 0, undefined, 'new')}
         ${statCard('New tracks', fmt(d.count_tracks), 0, undefined, 'new')}
