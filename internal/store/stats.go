@@ -675,12 +675,16 @@ func (s *Store) Discoveries(ctx context.Context, r Range, limit int) (*Discoveri
 
 // EntityStats are per artist/album/track figures shown on detail pages.
 type EntityStats struct {
-	Rank      int     `json:"rank"` // all-time rank among its kind
-	Share     float64 `json:"share"`
-	ThisYear  int64   `json:"this_year"`
-	ThisMonth int64   `json:"this_month"`
-	PeakMonth string  `json:"peak_month,omitempty"`
-	PeakPlays int64   `json:"peak_plays"`
+	Plays       int64   `json:"plays,omitempty"`
+	Rank        int     `json:"rank"` // rank among its kind
+	Share       float64 `json:"share"`
+	Seconds     int64   `json:"seconds,omitempty"`
+	ThisYear    int64   `json:"this_year"`
+	ThisMonth   int64   `json:"this_month"`
+	FirstListen *int64  `json:"first_listen,omitempty"`
+	LastListen  *int64  `json:"last_listen,omitempty"`
+	PeakMonth   string  `json:"peak_month,omitempty"`
+	PeakPlays   int64   `json:"peak_plays"`
 }
 
 func (s *Store) EntityStats(ctx context.Context, col string, id int64) (*EntityStats, error) {

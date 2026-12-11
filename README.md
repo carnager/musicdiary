@@ -90,6 +90,10 @@ GET    /api/stats/top/{artists|albums|tracks}?limit&offset   with previous rank
 GET    /api/stats/timeline?unit=hour|day|week|month|year
 GET    /api/stats/clock            weekday × hour heatmap
 GET    /api/stats/discoveries      new artists/albums/tracks, discovery rate, stickiness, comebacks
+GET    /api/stats/insights         top genres, release decades/years, artist origins
+GET    /api/stats/milestones       scrobble milestones (1st, 100th, 1000th, …)
+GET    /api/tags/{tag}             artists & albums for a genre/tag
+GET    /api/export?format=jsonl|csv  streaming backup/export (supports listen filters)
 GET    /api/artists/{id}  /api/artists/{id}/tracks  /api/albums/{id}  /api/tracks/{id}
 POST   /api/{artists|albums}/{id}/refresh
 GET    /api/search?q=

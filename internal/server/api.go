@@ -1,13 +1,16 @@
 package server
 
 import (
+	"bufio"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,6 +39,10 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/stats/timeline", s.read(s.handleTimeline))
 	m.HandleFunc("GET /api/stats/clock", s.read(s.handleClock))
 	m.HandleFunc("GET /api/stats/discoveries", s.read(s.handleDiscoveries))
+	m.HandleFunc("GET /api/stats/insights", s.read(s.handleInsights))
+	m.HandleFunc("GET /api/stats/milestones", s.read(s.handleMilestones))
+	m.HandleFunc("GET /api/tags/{tag}", s.read(s.handleTag))
+	m.HandleFunc("GET /api/export", s.read(s.handleExport))
 
 	// artists, albums, tracks
 	m.HandleFunc("GET /api/artists/{id}", s.read(s.handleArtist))
@@ -361,19 +368,207 @@ func (s *Server) handleDiscoveries(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) rangeFromDefault(r *http.Request, def string) (store.Range, error) {
+	q := r.URL.Query()
+	period := q.Get("period")
+	if period == "" {
+		period = def
+	}
+	rg, err := s.st.ParseRange(period, q.Get("date"), q.Get("from"), q.Get("to"))
+	if err != nil {
+		return rg, rangeError{err}
+	}
+	return rg, nil
+}
+
+func (s *Server) entityRangeFrom(r *http.Request) (*store.Range, error) {
+	p := r.URL.Query().Get("period")
+	if p == "" || p == "all" {
+		return nil, nil
+	}
+	rg, err := s.rangeFrom(r)
+	if err != nil {
+		return nil, err
+	}
+	return &rg, nil
+}
+
+func (s *Server) handleInsights(w http.ResponseWriter, r *http.Request) {
+	s.cachedJSON(w, r, func() (any, error) {
+		rg, err := s.rangeFromDefault(r, "all")
+		if err != nil {
+			return nil, err
+		}
+		return s.st.Insights(r.Context(), rg)
+	})
+}
+
+func (s *Server) handleMilestones(w http.ResponseWriter, r *http.Request) {
+	s.cachedJSON(w, r, func() (any, error) {
+		return s.st.Milestones(r.Context())
+	})
+}
+
+func (s *Server) handleTag(w http.ResponseWriter, r *http.Request) {
+	tag := strings.TrimSpace(r.PathValue("tag"))
+	if tag == "" {
+		apiError(w, 400, "missing tag")
+		return
+	}
+	s.cachedJSON(w, r, func() (any, error) {
+		rg, err := s.rangeFromDefault(r, "all")
+		if err != nil {
+			return nil, err
+		}
+		limit := int(qInt(r, "limit", 30))
+		if limit < 1 || limit > 200 {
+			limit = 30
+		}
+		return s.st.TagDetail(r.Context(), tag, rg, limit)
+	})
+}
+
+func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
+	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+	if format == "" {
+		format = "jsonl"
+	}
+	if format != "jsonl" && format != "csv" {
+		apiError(w, 400, "format must be jsonl or csv")
+		return
+	}
+	q := store.ListenQuery{
+		ArtistID: qInt(r, "artist_id", 0),
+		AlbumID:  qInt(r, "album_id", 0),
+		TrackID:  qInt(r, "track_id", 0),
+	}
+	switch r.URL.Query().Get("order") {
+	case "", "desc":
+	case "asc":
+		q.Ascending = true
+	default:
+		apiError(w, 400, "order must be asc or desc")
+		return
+	}
+	loc := s.st.Location()
+	if from := strings.TrimSpace(r.URL.Query().Get("from")); from != "" {
+		t, err := time.ParseInLocation("2006-01-02", from, loc)
+		if err != nil {
+			apiError(w, 400, "bad from date (expected YYYY-MM-DD)")
+			return
+		}
+		q.Min = t.Unix()
+	}
+	if to := strings.TrimSpace(r.URL.Query().Get("to")); to != "" {
+		t, err := time.ParseInLocation("2006-01-02", to, loc)
+		if err != nil {
+			apiError(w, 400, "bad to date (expected YYYY-MM-DD)")
+			return
+		}
+		q.Max = t.AddDate(0, 0, 1).Unix()
+	}
+
+	name := "musicdiary-listens"
+	if format == "csv" {
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="`+name+`.csv"`)
+		cw := csv.NewWriter(w)
+		cw.Write([]string{"listened_at", "timestamp", "artist", "track", "album", "recording_mbid", "release_mbid", "artist_mbid", "loved", "client"})
+		strPtr := func(p *string) string {
+			if p == nil {
+				return ""
+			}
+			return *p
+		}
+		_ = s.st.ExportListens(r.Context(), q, func(l store.Listen) error {
+			loved := "0"
+			if l.Loved {
+				loved = "1"
+			}
+			return cw.Write([]string{
+				strconv.FormatInt(l.ListenedAt, 10),
+				time.Unix(l.ListenedAt, 0).In(loc).Format(time.RFC3339),
+				l.Artist,
+				l.Track,
+				l.Album,
+				strPtr(l.TrackMBID),
+				strPtr(l.AlbumMBID),
+				strPtr(l.ArtistMBID),
+				loved,
+				l.Client,
+			})
+		})
+		cw.Flush()
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`.jsonl"`)
+	bw := bufio.NewWriter(w)
+	enc := json.NewEncoder(bw)
+	enc.SetEscapeHTML(false)
+	_ = s.st.ExportListens(r.Context(), q, func(l store.Listen) error {
+		meta := map[string]any{
+			"artist_name": l.Artist,
+			"track_name":  l.Track,
+		}
+		if l.Album != "" {
+			meta["release_name"] = l.Album
+		}
+		add := map[string]any{}
+		if l.TrackMBID != nil && *l.TrackMBID != "" {
+			add["recording_mbid"] = *l.TrackMBID
+		}
+		if l.AlbumMBID != nil && *l.AlbumMBID != "" {
+			add["release_mbid"] = *l.AlbumMBID
+		}
+		if l.ArtistMBID != nil && *l.ArtistMBID != "" {
+			add["artist_mbids"] = []string{*l.ArtistMBID}
+		}
+		if l.DurationMs != nil && *l.DurationMs > 0 {
+			add["duration_ms"] = *l.DurationMs
+		}
+		if l.Client != "" {
+			add["submission_client"] = l.Client
+		}
+		if len(add) > 0 {
+			meta["additional_info"] = add
+		}
+		return enc.Encode(map[string]any{
+			"listened_at":    l.ListenedAt,
+			"track_metadata": meta,
+		})
+	})
+	bw.Flush()
+}
+
 // ---- artists, albums, tracks ----------------------------------------------
 
-func (s *Server) entityExtras(ctx context.Context, col string, id int64) map[string]any {
+func (s *Server) entityExtras(ctx context.Context, col string, id int64, rg *store.Range) map[string]any {
 	out := map[string]any{}
-	if es, err := s.st.EntityStats(ctx, col, id); err == nil {
-		out["stats"] = es
-	}
-	if rg, err := s.st.EntityRange(col, id); err == nil {
-		if tl, err := s.st.Timeline(ctx, rg, "", col, id); err == nil {
+	if rg != nil {
+		out["range"] = rg
+		if es, err := s.st.EntityPeriodStats(ctx, col, id, *rg); err == nil {
+			out["stats"] = es
+		}
+		if tl, err := s.st.Timeline(ctx, *rg, "", col, id); err == nil {
 			out["timeline"] = tl
+		}
+	} else {
+		out["range"] = store.Range{Period: "all", Label: "All time"}
+		if es, err := s.st.EntityStats(ctx, col, id); err == nil {
+			out["stats"] = es
+		}
+		if erg, err := s.st.EntityRange(col, id); err == nil {
+			if tl, err := s.st.Timeline(ctx, erg, "", col, id); err == nil {
+				out["timeline"] = tl
+			}
 		}
 	}
 	q := store.ListenQuery{Limit: 20}
+	if rg != nil {
+		q.Min, q.Max = rg.From, rg.To
+	}
 	switch col {
 	case "artist_id":
 		q.ArtistID = id
@@ -395,6 +590,10 @@ func (s *Server) handleArtist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cachedJSON(w, r, func() (any, error) {
+		rg, err := s.entityRangeFrom(r)
+		if err != nil {
+			return nil, err
+		}
 		a, err := s.st.Artist(r.Context(), id)
 		if err != nil {
 			return nil, err
@@ -402,12 +601,20 @@ func (s *Server) handleArtist(w http.ResponseWriter, r *http.Request) {
 		if _, enriched, _ := s.st.ArtistTarget(id); !enriched {
 			s.enr.Request("artist", id)
 		}
-		out := s.entityExtras(r.Context(), "artist_id", id)
+		out := s.entityExtras(r.Context(), "artist_id", id, rg)
 		out["artist"] = a
-		out["albums"], _ = s.st.ArtistAlbums(r.Context(), id)
-		tracks, tracksTotal, _ := s.st.ArtistTracks(r.Context(), id, 50, 0)
-		out["tracks"] = tracks
-		out["tracks_total"] = tracksTotal
+		if rg != nil {
+			out["albums"], _ = s.st.ArtistAlbumsInRange(r.Context(), id, *rg)
+			tracks, tracksTotal, _ := s.st.ArtistTracksInRange(r.Context(), id, *rg, 50, 0)
+			out["tracks"] = tracks
+			out["tracks_total"] = tracksTotal
+		} else {
+			out["albums"], _ = s.st.ArtistAlbums(r.Context(), id)
+			tracks, tracksTotal, _ := s.st.ArtistTracks(r.Context(), id, 50, 0)
+			out["tracks"] = tracks
+			out["tracks_total"] = tracksTotal
+		}
+		out["collaborators"], _ = s.st.ArtistCollaborators(r.Context(), id, rg, 12)
 		_, err = os.Stat(s.enr.ImagePath("artist", id, "bg"))
 		out["has_background"] = err == nil
 		return out, nil
@@ -421,6 +628,10 @@ func (s *Server) handleArtistTracks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cachedJSON(w, r, func() (any, error) {
+		rg, err := s.entityRangeFrom(r)
+		if err != nil {
+			return nil, err
+		}
 		if _, err := s.st.Artist(r.Context(), id); err != nil {
 			return nil, err
 		}
@@ -432,7 +643,13 @@ func (s *Server) handleArtistTracks(w http.ResponseWriter, r *http.Request) {
 		if offset < 0 {
 			offset = 0
 		}
-		ts, total, err := s.st.ArtistTracks(r.Context(), id, limit, offset)
+		var ts []store.Track
+		var total int64
+		if rg != nil {
+			ts, total, err = s.st.ArtistTracksInRange(r.Context(), id, *rg, limit, offset)
+		} else {
+			ts, total, err = s.st.ArtistTracks(r.Context(), id, limit, offset)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -447,6 +664,10 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cachedJSON(w, r, func() (any, error) {
+		rg, err := s.entityRangeFrom(r)
+		if err != nil {
+			return nil, err
+		}
 		a, err := s.st.Album(r.Context(), id)
 		if err != nil {
 			return nil, err
@@ -454,9 +675,13 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 		if _, enriched, _ := s.st.AlbumTarget(id); !enriched {
 			s.enr.Request("album", id)
 		}
-		out := s.entityExtras(r.Context(), "album_id", id)
+		out := s.entityExtras(r.Context(), "album_id", id, rg)
 		out["album"] = a
-		out["tracks"], _ = s.st.AlbumTracks(r.Context(), id)
+		if rg != nil {
+			out["tracks"], _ = s.st.AlbumTracksInRange(r.Context(), id, *rg)
+		} else {
+			out["tracks"], _ = s.st.AlbumTracks(r.Context(), id)
+		}
 		return out, nil
 	})
 }
@@ -468,11 +693,15 @@ func (s *Server) handleTrack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cachedJSON(w, r, func() (any, error) {
+		rg, err := s.entityRangeFrom(r)
+		if err != nil {
+			return nil, err
+		}
 		t, err := s.st.Track(r.Context(), id)
 		if err != nil {
 			return nil, err
 		}
-		out := s.entityExtras(r.Context(), "track_id", id)
+		out := s.entityExtras(r.Context(), "track_id", id, rg)
 		out["track"] = t
 		return out, nil
 	})

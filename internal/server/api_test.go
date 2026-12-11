@@ -2,10 +2,12 @@ package server
 
 import (
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -107,5 +109,75 @@ func TestListensAPIAndArtistTracks(t *testing.T) {
 	trPage := getJSON(t, srv, fmt.Sprintf("/api/artists/%d/tracks?limit=2&offset=1", aid), 200)
 	if int(trPage["total"].(float64)) != 3 || len(trPage["tracks"].([]any)) != 2 {
 		t.Fatalf("artist tracks page = %v", trPage)
+	}
+
+	// Period-filtered artist endpoint (March 2025 only -> 3 plays, not 4).
+	artMar := getJSON(t, srv, fmt.Sprintf("/api/artists/%d?period=month&date=2025-03-01", aid), 200)
+	stMar := artMar["stats"].(map[string]any)
+	if int(stMar["plays"].(float64)) != 3 {
+		t.Fatalf("artist March plays = %v, want 3", stMar["plays"])
+	}
+}
+
+func TestInsightsTagsMilestonesAndExportAPI(t *testing.T) {
+	srv, st := newTestServer(t)
+	ctx := context.Background()
+
+	ins := []store.ListenInput{
+		{Artist: "Radiohead", Track: "Reckoner", Album: "In Rainbows", ListenedAt: time.Date(2025, 3, 1, 10, 0, 0, 0, time.UTC).Unix()},
+		{Artist: "Radiohead", Track: "Nude", Album: "In Rainbows", ListenedAt: time.Date(2025, 3, 2, 10, 0, 0, 0, time.UTC).Unix()},
+	}
+	if _, err := st.AddListens(ctx, ins); err != nil {
+		t.Fatal(err)
+	}
+	sr, _ := st.Search(ctx, "Radiohead", 1)
+	aid := sr.Artists[0].ID
+	st.SaveArtistEnrichment(aid, "", "", "", map[string]any{"genres": []string{"Art Rock"}, "area": "United Kingdom"})
+
+	// Insights
+	insRes := getJSON(t, srv, "/api/stats/insights", 200)
+	genres := insRes["genres"].([]any)
+	if len(genres) != 1 || genres[0].(map[string]any)["name"] != "art rock" {
+		t.Fatalf("insights genres = %v", genres)
+	}
+
+	// Tag detail
+	tagRes := getJSON(t, srv, "/api/tags/art%20rock", 200)
+	if int(tagRes["plays"].(float64)) != 2 {
+		t.Fatalf("tag plays = %v, want 2", tagRes["plays"])
+	}
+
+	// Milestones
+	msRes := getJSON(t, srv, "/api/stats/milestones", 200)
+	if int(msRes["total"].(float64)) != 2 || len(msRes["items"].([]any)) != 1 {
+		t.Fatalf("milestones = %v", msRes)
+	}
+
+	// Export JSONL
+	req := httptest.NewRequest("GET", fmt.Sprintf("/api/export?format=jsonl&artist_id=%d", aid), nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("export jsonl -> %d", rec.Code)
+	}
+	lines := strings.Split(strings.TrimSpace(rec.Body.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("export jsonl lines = %d, want 2", len(lines))
+	}
+	var line map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &line); err != nil || line["track_metadata"] == nil {
+		t.Fatalf("bad jsonl line: %s", lines[0])
+	}
+
+	// Export CSV
+	reqCSV := httptest.NewRequest("GET", "/api/export?format=csv", nil)
+	recCSV := httptest.NewRecorder()
+	srv.ServeHTTP(recCSV, reqCSV)
+	if recCSV.Code != 200 {
+		t.Fatalf("export csv -> %d", recCSV.Code)
+	}
+	rows, err := csv.NewReader(strings.NewReader(recCSV.Body.String())).ReadAll()
+	if err != nil || len(rows) != 3 { // header + 2 listens
+		t.Fatalf("export csv rows = %d err=%v", len(rows), err)
 	}
 }
