@@ -17,12 +17,18 @@ func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	actor, _ := s.resolveActor(r)
+	pub := s.st.EntityVisiblePublicly(kind, id)
+	if actor == nil && !pub {
+		apiError(w, 401, "login required")
+		return
+	}
 	variant := ""
 	if r.URL.Query().Get("v") == "bg" && kind == "artist" {
 		variant = "bg"
 	}
 	cacheScope := "private"
-	if s.isPublic() {
+	if pub {
 		cacheScope = "public"
 	}
 	p := s.enr.ImagePath(kind, id, variant)

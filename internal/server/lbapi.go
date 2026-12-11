@@ -46,30 +46,38 @@ func lbErr(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]any{"code": code, "error": msg})
 }
 
-// lbTokenOK requires a valid API token (sessions are not accepted here).
-func (s *Server) lbTokenOK(w http.ResponseWriter, r *http.Request) bool {
+// lbTokenUser requires a valid API token (sessions are not accepted here) and
+// returns the owning user.
+func (s *Server) lbTokenUser(w http.ResponseWriter, r *http.Request) *store.User {
 	tok := requestToken(r)
 	if tok == "" {
 		lbErr(w, 401, "You need to provide an Authorization header.")
-		return false
+		return nil
 	}
-	if !s.st.ValidToken(tok) {
+	u := s.tokenUser(r)
+	if u == nil {
 		lbErr(w, 401, "Invalid authorization token.")
-		return false
+		return nil
 	}
-	return true
+	return u
 }
 
-func (s *Server) lbUserOK(w http.ResponseWriter, r *http.Request) bool {
-	if !s.canRead(r) {
+// lbTargetUser resolves {user} for read endpoints. Unauthenticated callers get
+// 401 for both nonexistent and private users so private accounts cannot be
+// enumerated.
+func (s *Server) lbTargetUser(w http.ResponseWriter, r *http.Request) *store.User {
+	name := r.PathValue("user")
+	actor, _ := s.resolveActor(r)
+	u, err := s.st.UserByUsername(name)
+	if err == nil && (u.Public || (actor != nil && actor.ID == u.ID)) {
+		return u
+	}
+	if actor == nil {
 		lbErr(w, 401, "You need to provide an Authorization header.")
-		return false
+		return nil
 	}
-	if !strings.EqualFold(r.PathValue("user"), s.username()) {
-		lbErr(w, 404, "Cannot find user: "+r.PathValue("user"))
-		return false
-	}
-	return true
+	lbErr(w, 404, "Cannot find user: "+name)
+	return nil
 }
 
 func (s *Server) lbValidateToken(w http.ResponseWriter, r *http.Request) {
@@ -78,15 +86,17 @@ func (s *Server) lbValidateToken(w http.ResponseWriter, r *http.Request) {
 		lbErr(w, 400, "You need to provide an Authorization token.")
 		return
 	}
-	if !s.st.ValidToken(tok) {
+	u := s.tokenUser(r)
+	if u == nil {
 		writeJSON(w, 200, map[string]any{"code": 200, "message": "Token invalid.", "valid": false})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"code": 200, "message": "Token valid.", "valid": true, "user_name": s.username()})
+	writeJSON(w, 200, map[string]any{"code": 200, "message": "Token valid.", "valid": true, "user_name": u.Username})
 }
 
 func (s *Server) lbSubmit(w http.ResponseWriter, r *http.Request) {
-	if !s.lbTokenOK(w, r) {
+	u := s.lbTokenUser(w, r)
+	if u == nil {
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 16<<20))
@@ -125,11 +135,11 @@ func (s *Server) lbSubmit(w http.ResponseWriter, r *http.Request) {
 	json.Unmarshal(body, &raw)
 	if req.ListenType == "playing_now" {
 		in := req.Payload[0].ToInput("listenbrainz-api")
-		if err := s.st.SetNowPlaying(r.Context(), in); err != nil {
+		if err := s.st.SetNowPlaying(r.Context(), u.ID, in); err != nil {
 			lbErr(w, 400, err.Error())
 			return
 		}
-		s.rel.NowPlaying(raw.Payload[0].TrackMetadata)
+		s.rel.NowPlaying(u.ID, raw.Payload[0].TrackMetadata)
 		writeJSON(w, 200, map[string]any{"status": "ok"})
 		return
 	}
@@ -146,24 +156,25 @@ func (s *Server) lbSubmit(w http.ResponseWriter, r *http.Request) {
 		}
 		ins = append(ins, in)
 	}
-	if _, err := s.st.AddListens(r.Context(), ins); err != nil {
+	if _, err := s.st.AddListens(r.Context(), u.ID, ins); err != nil {
 		serverError(w, err)
 		return
 	}
 	if req.ListenType == "single" {
-		s.st.SettleNowPlaying(r.Context(), ins)
+		s.st.SettleNowPlaying(r.Context(), u.ID, ins)
 	}
 	rl := make([]relay.Listen, len(ins))
 	for i, in := range ins {
 		rl[i] = relay.Listen{ListenedAt: in.ListenedAt, TrackMetadata: raw.Payload[i].TrackMetadata}
 	}
-	s.rel.Enqueue(r.Context(), rl)
+	s.rel.Enqueue(r.Context(), u.ID, rl)
 	s.enr.Wake()
 	writeJSON(w, 200, map[string]any{"status": "ok"})
 }
 
 func (s *Server) lbDeleteListen(w http.ResponseWriter, r *http.Request) {
-	if !s.lbTokenOK(w, r) {
+	u := s.lbTokenUser(w, r)
+	if u == nil {
 		return
 	}
 	var req struct {
@@ -174,7 +185,7 @@ func (s *Server) lbDeleteListen(w http.ResponseWriter, r *http.Request) {
 		lbErr(w, 400, "listened_at and recording_msid are required.")
 		return
 	}
-	if _, err := s.st.DeleteListenByMSID(r.Context(), int64(req.ListenedAt), req.RecordingMSID); err != nil {
+	if _, err := s.st.DeleteListenByMSID(r.Context(), u.ID, int64(req.ListenedAt), req.RecordingMSID); err != nil {
 		serverError(w, err)
 		return
 	}
@@ -182,7 +193,8 @@ func (s *Server) lbDeleteListen(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) lbListens(w http.ResponseWriter, r *http.Request) {
-	if !s.lbUserOK(w, r) {
+	u := s.lbTargetUser(w, r)
+	if u == nil {
 		return
 	}
 	count := int(qInt(r, "count", 25))
@@ -192,7 +204,7 @@ func (s *Server) lbListens(w http.ResponseWriter, r *http.Request) {
 	if count > 1000 {
 		count = 1000
 	}
-	q := store.ListenQuery{Limit: count}
+	q := store.ListenQuery{UserID: u.ID, Limit: count}
 	minTS, maxTS := qInt(r, "min_ts", 0), qInt(r, "max_ts", 0)
 	if maxTS > 0 {
 		q.Max = maxTS // exclusive
@@ -216,45 +228,48 @@ func (s *Server) lbListens(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]lb.Listen, len(ls))
 	for i, l := range ls {
-		out[i] = lb.FromStore(l, s.username())
+		out[i] = lb.FromStore(l, u.Username)
 	}
 	var oldest, latest int64
-	s.st.DB().QueryRowContext(r.Context(), `SELECT coalesce(min(listened_at),0), coalesce(max(listened_at),0) FROM listens`).Scan(&oldest, &latest)
+	s.st.DB().QueryRowContext(r.Context(), `SELECT coalesce(min(listened_at),0), coalesce(max(listened_at),0) FROM listens WHERE user_id=?`, u.ID).Scan(&oldest, &latest)
 	writeJSON(w, 200, map[string]any{"payload": map[string]any{
-		"count": len(out), "user_id": s.username(), "listens": out,
+		"count": len(out), "user_id": u.Username, "listens": out,
 		"latest_listen_ts": latest, "oldest_listen_ts": oldest,
 	}})
 }
 
 func (s *Server) lbListenCount(w http.ResponseWriter, r *http.Request) {
-	if !s.lbUserOK(w, r) {
+	u := s.lbTargetUser(w, r)
+	if u == nil {
 		return
 	}
-	n, _ := s.st.ListenCount(r.Context())
+	n, _ := s.st.ListenCount(r.Context(), u.ID)
 	writeJSON(w, 200, map[string]any{"payload": map[string]any{"count": n}})
 }
 
 func (s *Server) lbPlayingNow(w http.ResponseWriter, r *http.Request) {
-	if !s.lbUserOK(w, r) {
+	u := s.lbTargetUser(w, r)
+	if u == nil {
 		return
 	}
-	np, err := s.st.NowPlaying(r.Context())
+	np, err := s.st.NowPlaying(r.Context(), u.ID)
 	if err != nil {
 		serverError(w, err)
 		return
 	}
 	listens := []map[string]any{}
 	if np != nil {
-		l := lb.FromStore(np.Listen, s.username())
-		listens = append(listens, map[string]any{"track_metadata": l.TrackMetadata, "playing_now": true, "user_name": s.username()})
+		l := lb.FromStore(np.Listen, u.Username)
+		listens = append(listens, map[string]any{"track_metadata": l.TrackMetadata, "playing_now": true, "user_name": u.Username})
 	}
 	writeJSON(w, 200, map[string]any{"payload": map[string]any{
-		"count": len(listens), "user_id": s.username(), "playing_now": true, "listens": listens,
+		"count": len(listens), "user_id": u.Username, "playing_now": true, "listens": listens,
 	}})
 }
 
 func (s *Server) lbFeedback(w http.ResponseWriter, r *http.Request) {
-	if !s.lbTokenOK(w, r) {
+	u := s.lbTokenUser(w, r)
+	if u == nil {
 		return
 	}
 	var req struct {
@@ -275,7 +290,7 @@ func (s *Server) lbFeedback(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := s.st.TrackByRef(r.Context(), req.RecordingMBID, req.RecordingMSID)
 	if err != nil && req.ArtistName != "" && req.TrackName != "" && req.Score == 1 {
-		if _, err := s.st.LoveByName(r.Context(), store.ListenInput{Artist: req.ArtistName, Track: req.TrackName, RecordingMBID: req.RecordingMBID}, time.Now().Unix()); err != nil {
+		if _, err := s.st.LoveByName(r.Context(), u.ID, store.ListenInput{Artist: req.ArtistName, Track: req.TrackName, RecordingMBID: req.RecordingMBID}, time.Now().Unix()); err != nil {
 			serverError(w, err)
 			return
 		}
@@ -286,7 +301,7 @@ func (s *Server) lbFeedback(w http.ResponseWriter, r *http.Request) {
 		lbErr(w, 404, "Recording not found in your listening history.")
 		return
 	}
-	if err := s.st.SetLoved(r.Context(), id, req.Score == 1, 0); err != nil {
+	if err := s.st.SetLoved(r.Context(), u.ID, id, req.Score == 1, 0); err != nil {
 		serverError(w, err)
 		return
 	}
@@ -294,7 +309,8 @@ func (s *Server) lbFeedback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) lbGetFeedback(w http.ResponseWriter, r *http.Request) {
-	if !s.lbUserOK(w, r) {
+	u := s.lbTargetUser(w, r)
+	if u == nil {
 		return
 	}
 	if sc := r.URL.Query().Get("score"); sc != "" && sc != "1" {
@@ -309,7 +325,7 @@ func (s *Server) lbGetFeedback(w http.ResponseWriter, r *http.Request) {
 	if offset < 0 {
 		offset = 0
 	}
-	ts, total, err := s.st.Loved(r.Context(), count, offset)
+	ts, total, err := s.st.Loved(r.Context(), u.ID, count, offset)
 	if err != nil {
 		serverError(w, err)
 		return
@@ -317,7 +333,7 @@ func (s *Server) lbGetFeedback(w http.ResponseWriter, r *http.Request) {
 	withMeta := r.URL.Query().Get("metadata") == "true"
 	fb := make([]lb.Feedback, len(ts))
 	for i, t := range ts {
-		f := lb.Feedback{Created: lb.Timestamp(*t.LovedAt), RecordingMSID: t.MSID, Score: 1, UserID: s.username()}
+		f := lb.Feedback{Created: lb.Timestamp(*t.LovedAt), RecordingMSID: t.MSID, Score: 1, UserID: u.Username}
 		if t.MBID != nil {
 			f.RecordingMBID = *t.MBID
 		}
@@ -330,32 +346,33 @@ func (s *Server) lbGetFeedback(w http.ResponseWriter, r *http.Request) {
 }
 
 // lbRange maps ListenBrainz stats ranges to our ranges.
-func (s *Server) lbRange(name string) (store.Range, error) {
-	now := time.Now().In(s.st.Location())
+func (s *Server) lbRange(userID int64, name string) (store.Range, error) {
+	now := time.Now().In(s.st.UserLocation(userID))
 	switch name {
 	case "this_week":
-		return s.st.ParseRange("week", "", "", "")
+		return s.st.ParseRange(userID, "week", "", "", "")
 	case "this_month":
-		return s.st.ParseRange("month", "", "", "")
+		return s.st.ParseRange(userID, "month", "", "", "")
 	case "this_year":
-		return s.st.ParseRange("year", "", "", "")
+		return s.st.ParseRange(userID, "year", "", "", "")
 	case "week":
-		return s.st.ParseRange("week", now.AddDate(0, 0, -7).Format("2006-01-02"), "", "")
+		return s.st.ParseRange(userID, "week", now.AddDate(0, 0, -7).Format("2006-01-02"), "", "")
 	case "month":
-		return s.st.ParseRange("month", now.AddDate(0, -1, 0).Format("2006-01-02"), "", "")
+		return s.st.ParseRange(userID, "month", now.AddDate(0, -1, 0).Format("2006-01-02"), "", "")
 	case "year":
-		return s.st.ParseRange("year", now.AddDate(-1, 0, 0).Format("2006-01-02"), "", "")
+		return s.st.ParseRange(userID, "year", now.AddDate(-1, 0, 0).Format("2006-01-02"), "", "")
 	case "quarter":
-		return s.st.ParseRange("90d", "", "", "")
+		return s.st.ParseRange(userID, "90d", "", "", "")
 	case "half_yearly":
-		return s.st.ParseRange("custom", "", now.AddDate(0, -6, 0).Format("2006-01-02"), now.Format("2006-01-02"))
+		return s.st.ParseRange(userID, "custom", "", now.AddDate(0, -6, 0).Format("2006-01-02"), now.Format("2006-01-02"))
 	default:
-		return s.st.ParseRange("all", "", "", "")
+		return s.st.ParseRange(userID, "all", "", "", "")
 	}
 }
 
 func (s *Server) lbStats(w http.ResponseWriter, r *http.Request) {
-	if !s.lbUserOK(w, r) {
+	u := s.lbTargetUser(w, r)
+	if u == nil {
 		return
 	}
 	kinds := map[string]string{"artists": "artists", "releases": "albums", "recordings": "tracks", "release-groups": "albums"}
@@ -368,7 +385,7 @@ func (s *Server) lbStats(w http.ResponseWriter, r *http.Request) {
 	if rangeName == "" {
 		rangeName = "all_time"
 	}
-	rg, err := s.lbRange(rangeName)
+	rg, err := s.lbRange(u.ID, rangeName)
 	if err != nil {
 		lbErr(w, 400, err.Error())
 		return
@@ -381,7 +398,7 @@ func (s *Server) lbStats(w http.ResponseWriter, r *http.Request) {
 	if offset < 0 {
 		offset = 0
 	}
-	tl, err := s.st.Top(r.Context(), kind, rg, count, offset)
+	tl, err := s.st.Top(r.Context(), u.ID, kind, rg, count, offset)
 	if err != nil {
 		serverError(w, err)
 		return
@@ -420,24 +437,35 @@ func (s *Server) lbStats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"payload": map[string]any{
 		key: items, "count": len(items), "offset": offset, "range": rangeName,
 		"total_" + strings.TrimSuffix(key, "s") + "_count": tl.Total,
-		"from_ts": rg.From, "to_ts": rg.To, "last_updated": time.Now().Unix(), "user_id": s.username(),
+		"from_ts": rg.From, "to_ts": rg.To, "last_updated": time.Now().Unix(), "user_id": u.Username,
 	}})
 }
 
 func (s *Server) lbLatestImport(w http.ResponseWriter, r *http.Request) {
-	if !s.canRead(r) {
+	actor, _ := s.resolveActor(r)
+	var u *store.User
+	if name := strings.TrimSpace(r.URL.Query().Get("user_name")); name != "" {
+		cand, err := s.st.UserByUsername(name)
+		if err == nil && (cand.Public || (actor != nil && actor.ID == cand.ID)) {
+			u = cand
+		}
+	} else if actor != nil {
+		u = actor
+	} else if s.st.UserCount() == 1 {
+		if cand, err := s.st.DefaultUser(); err == nil && cand.Public {
+			u = cand
+		}
+	}
+	if u == nil {
 		lbErr(w, 401, "You need to provide an Authorization header.")
 		return
 	}
-	var ts int64
-	if raw := s.st.Setting("latest_import"); raw != "" {
-		_ = json.Unmarshal([]byte(raw), &ts)
-	}
-	writeJSON(w, 200, map[string]any{"musicbrainz_id": s.username(), "latest_import": ts})
+	writeJSON(w, 200, map[string]any{"musicbrainz_id": u.Username, "latest_import": u.LatestImport})
 }
 
 func (s *Server) lbSetLatestImport(w http.ResponseWriter, r *http.Request) {
-	if !s.lbTokenOK(w, r) {
+	u := s.lbTokenUser(w, r)
+	if u == nil {
 		return
 	}
 	var req struct {
@@ -447,8 +475,9 @@ func (s *Server) lbSetLatestImport(w http.ResponseWriter, r *http.Request) {
 		lbErr(w, 400, "Invalid JSON.")
 		return
 	}
-	s.st.SetSetting("latest_import", jsonNumber(req.TS))
+	if err := s.st.SetUserLatestImport(u.ID, req.TS); err != nil {
+		serverError(w, err)
+		return
+	}
 	writeJSON(w, 200, map[string]any{"status": "ok"})
 }
-
-func jsonNumber(n int64) string { b, _ := json.Marshal(n); return string(b) }

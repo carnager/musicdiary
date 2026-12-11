@@ -25,13 +25,13 @@ func TestInsightsTagsMilestonesAndCollaborators(t *testing.T) {
 		{Artist: "Janelle Monáe feat. Big Boi", Track: "Tightrope", Album: "The ArchAndroid", ListenedAt: y2025 + 300},
 		{Artist: "Janelle Monáe feat. Big Boi", Track: "Tightrope", Album: "The ArchAndroid", ListenedAt: y2025 + 600},
 	}
-	if n, err := st.AddListens(ctx, ins); err != nil || n != 5 {
+	if n, err := st.AddListens(ctx, 1, ins); err != nil || n != 5 {
 		t.Fatalf("AddListens: n=%d err=%v", n, err)
 	}
 
 	// Enrich artists & albums with genres, areas, and release years.
-	rh, _ := st.Search(ctx, "Radiohead", 1)
-	jm, _ := st.Search(ctx, "Janelle", 1)
+	rh, _ := st.Search(ctx, 1, "Radiohead", 1)
+	jm, _ := st.Search(ctx, 1, "Janelle", 1)
 	rhID := rh.Artists[0].ID
 	jmID := jm.Artists[0].ID
 
@@ -46,16 +46,16 @@ func TestInsightsTagsMilestonesAndCollaborators(t *testing.T) {
 		"country": "US",
 	})
 
-	alIR, _ := st.Search(ctx, "In Rainbows", 1)
-	alOK, _ := st.Search(ctx, "OK Computer", 1)
-	alAA, _ := st.Search(ctx, "ArchAndroid", 1)
+	alIR, _ := st.Search(ctx, 1, "In Rainbows", 1)
+	alOK, _ := st.Search(ctx, 1, "OK Computer", 1)
+	alAA, _ := st.Search(ctx, 1, "ArchAndroid", 1)
 	st.SaveAlbumEnrichment(alIR.Albums[0].ID, "", "", "", "", map[string]any{"year": "2007"})
 	st.SaveAlbumEnrichment(alOK.Albums[0].ID, "", "", "", "", map[string]any{"year": "1997"})
 	st.SaveAlbumEnrichment(alAA.Albums[0].ID, "", "", "", "", map[string]any{"year": "2010", "genres": []string{"psychedelic soul"}})
 
 	// Insights (all time)
-	allRange, _ := st.ParseRange("all", "", "", "")
-	in, err := st.Insights(ctx, allRange)
+	allRange, _ := st.ParseRange(1, "all", "", "", "")
+	in, err := st.Insights(ctx, 1, allRange)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,45 +73,45 @@ func TestInsightsTagsMilestonesAndCollaborators(t *testing.T) {
 	}
 
 	// Tag detail (artist genre + album-only genre)
-	td, err := st.TagDetail(ctx, "Art Rock", allRange, 10)
+	td, err := st.TagDetail(ctx, 1, "Art Rock", allRange, 10)
 	if err != nil || td.Plays != 3 || td.ArtistsTotal != 1 || td.AlbumsTotal != 2 {
 		t.Fatalf("TagDetail(Art Rock): %+v err=%v", td, err)
 	}
-	tdAlbum, err := st.TagDetail(ctx, "psychedelic soul", allRange, 10)
+	tdAlbum, err := st.TagDetail(ctx, 1, "psychedelic soul", allRange, 10)
 	if err != nil || tdAlbum.AlbumsTotal != 1 || tdAlbum.Plays != 2 {
 		t.Fatalf("TagDetail(album-only): %+v err=%v", tdAlbum, err)
 	}
 
 	// Collaborators
-	collabs, err := st.ArtistCollaborators(ctx, jmID, nil, 10)
+	collabs, err := st.ArtistCollaborators(ctx, 1, jmID, nil, 10)
 	if err != nil || len(collabs) != 1 || collabs[0].Name != "Big Boi" || collabs[0].Plays != 2 || collabs[0].Tracks != 1 {
 		t.Fatalf("ArtistCollaborators: %+v err=%v", collabs, err)
 	}
 
 	// Entity period stats + tracks/albums in 2025 only
-	r2025, _ := st.ParseRange("year", "2025-01-01", "", "")
-	es, err := st.EntityPeriodStats(ctx, "artist_id", rhID, r2025)
+	r2025, _ := st.ParseRange(1, "year", "2025-01-01", "", "")
+	es, err := st.EntityPeriodStats(ctx, 1, "artist_id", rhID, r2025)
 	if err != nil || es.Plays != 1 {
 		t.Fatalf("EntityPeriodStats(2025): %+v err=%v", es, err)
 	}
-	als2025, err := st.ArtistAlbumsInRange(ctx, rhID, r2025)
+	als2025, err := st.ArtistAlbumsInRange(ctx, 1, rhID, r2025)
 	if err != nil || len(als2025) != 1 || als2025[0].Title != "OK Computer" {
 		t.Fatalf("ArtistAlbumsInRange(2025): %+v err=%v", als2025, err)
 	}
-	trs2025, trTotal, err := st.ArtistTracksInRange(ctx, rhID, r2025, 10, 0)
+	trs2025, trTotal, err := st.ArtistTracksInRange(ctx, 1, rhID, r2025, 10, 0)
 	if err != nil || trTotal != 1 || len(trs2025) != 1 || trs2025[0].Title != "Paranoid Android" {
 		t.Fatalf("ArtistTracksInRange(2025): %+v total=%d err=%v", trs2025, trTotal, err)
 	}
 
 	// Milestones
-	ms, err := st.Milestones(ctx)
+	ms, err := st.Milestones(ctx, 1)
 	if err != nil || ms.Total != 5 || ms.Next != 100 || len(ms.Items) != 1 || ms.Items[0].Number != 1 || ms.Items[0].Listen.Track != "Reckoner" {
 		t.Fatalf("Milestones: %+v err=%v", ms, err)
 	}
 
 	// Streaming export
 	var exported []string
-	if err := st.ExportListens(ctx, ListenQuery{ArtistID: rhID, Ascending: true}, func(l Listen) error {
+	if err := st.ExportListens(ctx, ListenQuery{UserID: 1, ArtistID: rhID, Ascending: true}, func(l Listen) error {
 		exported = append(exported, l.Track)
 		return nil
 	}); err != nil {
@@ -144,16 +144,16 @@ func TestTopIsNewVsReturning(t *testing.T) {
 		// Brand-new artist: first ever listen in Dec 2026.
 		{Artist: "Fresh Act", Track: "First", Album: "EP", ListenedAt: ts(2026, 12, 8)},
 	}
-	if _, err := st.AddListens(ctx, ins); err != nil {
+	if _, err := st.AddListens(ctx, 1, ins); err != nil {
 		t.Fatal(err)
 	}
 
-	rDec, err := st.ParseRange("month", "2026-12-01", "", "")
+	rDec, err := st.ParseRange(1, "month", "2026-12-01", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, kind := range []string{"artists", "albums", "tracks"} {
-		top, err := st.Top(ctx, kind, rDec, 10, 0)
+		top, err := st.Top(ctx, 1, kind, rDec, 10, 0)
 		if err != nil {
 			t.Fatalf("Top(%s): %v", kind, err)
 		}
@@ -179,11 +179,11 @@ func TestTopIsNewVsReturning(t *testing.T) {
 		}
 	}
 
-	rAll, err := st.ParseRange("all", "", "", "")
+	rAll, err := st.ParseRange(1, "all", "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	allTop, err := st.Top(ctx, "artists", rAll, 10, 0)
+	allTop, err := st.Top(ctx, 1, "artists", rAll, 10, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

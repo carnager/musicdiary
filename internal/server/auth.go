@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/pbkdf2"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -20,9 +21,32 @@ import (
 )
 
 const (
-	sessionCookie = "md_session"
+	sessionCookie  = "md_session"
 	maxPasswordLen = 1024
 )
+
+type ctxKey int
+
+const (
+	ctxActor ctxKey = iota
+	ctxTarget
+)
+
+func actorFrom(r *http.Request) *store.User {
+	u, _ := r.Context().Value(ctxActor).(*store.User)
+	return u
+}
+
+func targetFrom(r *http.Request) *store.User {
+	u, _ := r.Context().Value(ctxTarget).(*store.User)
+	return u
+}
+
+func withUsers(r *http.Request, actor, target *store.User) *http.Request {
+	ctx := context.WithValue(r.Context(), ctxActor, actor)
+	ctx = context.WithValue(ctx, ctxTarget, target)
+	return r.WithContext(ctx)
+}
 
 // HashPassword returns a "pbkdf2$iter$salt$hash" string.
 func HashPassword(pw string) string {
@@ -63,10 +87,10 @@ func isHTTPS(r *http.Request) bool {
 	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }
 
-func (s *Server) setSession(w http.ResponseWriter, r *http.Request) error {
+func (s *Server) setSession(w http.ResponseWriter, r *http.Request, userID int64) error {
 	tok := store.RandomHex(32)
 	exp := time.Now().Add(90 * 24 * time.Hour).Unix()
-	if err := s.st.CreateSession(hashSessionToken(tok), exp); err != nil {
+	if err := s.st.CreateSession(userID, hashSessionToken(tok), exp); err != nil {
 		return err
 	}
 	http.SetCookie(w, &http.Cookie{
@@ -81,12 +105,20 @@ func (s *Server) setSession(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-func (s *Server) validSession(r *http.Request) bool {
+func (s *Server) sessionUser(r *http.Request) *store.User {
 	c, err := r.Cookie(sessionCookie)
 	if err != nil || len(c.Value) != 64 {
-		return false
+		return nil
 	}
-	return s.st.ValidSession(hashSessionToken(c.Value))
+	uid, ok := s.st.ValidSession(hashSessionToken(c.Value))
+	if !ok {
+		return nil
+	}
+	u, err := s.st.UserByID(uid)
+	if err != nil {
+		return nil
+	}
+	return u
 }
 
 // requestToken extracts a ListenBrainz style token ("Authorization: Token x",
@@ -101,18 +133,68 @@ func requestToken(r *http.Request) string {
 	return r.URL.Query().Get("token")
 }
 
-func (s *Server) passwordSet() bool { return s.st.Setting("password_hash") != "" }
-func (s *Server) isPublic() bool    { return s.st.Setting("public") == "1" }
-
-// authed reports whether the request may modify data (via session or API token).
-func (s *Server) authed(r *http.Request) bool {
-	if !s.passwordSet() {
-		return true
+func (s *Server) tokenUser(r *http.Request) *store.User {
+	uid, ok := s.st.ValidToken(requestToken(r))
+	if !ok {
+		return nil
 	}
-	return s.validSession(r) || s.st.ValidToken(requestToken(r))
+	u, err := s.st.UserByID(uid)
+	if err != nil {
+		return nil
+	}
+	return u
 }
 
-func (s *Server) canRead(r *http.Request) bool { return s.isPublic() || s.authed(r) }
+// passwordlessUser returns the sole account when the server is in single-user
+// passwordless mode; otherwise nil.
+func (s *Server) passwordlessUser() *store.User {
+	if s.st.UserCount() != 1 {
+		return nil
+	}
+	u, err := s.st.DefaultUser()
+	if err != nil || u.PasswordHash != "" {
+		return nil
+	}
+	return u
+}
+
+// resolveActor identifies the authenticated user (session, API token, or
+// single-user passwordless mode).
+func (s *Server) resolveActor(r *http.Request) (u *store.User, byToken bool) {
+	if u := s.sessionUser(r); u != nil {
+		return u, false
+	}
+	if u := s.tokenUser(r); u != nil {
+		return u, true
+	}
+	if u := s.passwordlessUser(); u != nil {
+		return u, false
+	}
+	return nil, false
+}
+
+// resolveReadTarget determines which user's diary a read request targets.
+// When ?user= is present, it must exist and be either public or the actor's
+// own account; otherwise 404 is returned so private usernames are not leaked.
+func (s *Server) resolveReadTarget(r *http.Request, actor *store.User) (*store.User, int, string) {
+	reqUser := strings.TrimSpace(r.URL.Query().Get("user"))
+	if reqUser != "" {
+		u, err := s.st.UserByUsername(reqUser)
+		if err == nil && (u.Public || (actor != nil && actor.ID == u.ID)) {
+			return u, 0, ""
+		}
+		return nil, 404, "user not found"
+	}
+	if actor != nil {
+		return actor, 0, ""
+	}
+	if s.st.UserCount() == 1 {
+		if u, err := s.st.DefaultUser(); err == nil && u.Public {
+			return u, 0, ""
+		}
+	}
+	return nil, 401, "login required"
+}
 
 // checkSameOrigin rejects cross-origin browser requests based on Sec-Fetch-Site
 // and Origin headers.
@@ -132,22 +214,24 @@ func checkSameOrigin(r *http.Request) bool {
 	return true
 }
 
-// read wraps handlers that only expose data.
+// read wraps handlers that expose a user's diary data (own or public ?user=).
 func (s *Server) read(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.canRead(r) {
-			apiError(w, 401, "login required")
+		actor, _ := s.resolveActor(r)
+		target, code, msg := s.resolveReadTarget(r, actor)
+		if target == nil {
+			apiError(w, code, msg)
 			return
 		}
-		h(w, r)
+		h(w, withUsers(r, actor, target))
 	}
 }
 
-// write wraps handlers that change listening data (accepts session or API token).
+// write wraps handlers that change the actor's listening data (session or API token).
 func (s *Server) write(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		byToken := s.st.ValidToken(requestToken(r))
-		if s.passwordSet() && !s.validSession(r) && !byToken {
+		actor, byToken := s.resolveActor(r)
+		if actor == nil {
 			apiError(w, 401, "login required")
 			return
 		}
@@ -157,17 +241,21 @@ func (s *Server) write(h http.HandlerFunc) http.HandlerFunc {
 			apiError(w, 403, "cross origin request rejected")
 			return
 		}
-		h(w, r)
+		h(w, withUsers(r, actor, actor))
 	}
 }
 
-// admin wraps administrative handlers (settings, tokens, relay, imports).
-// When a password is set, a web session is required; scrobbler API tokens are
-// not accepted.
-func (s *Server) admin(h http.HandlerFunc) http.HandlerFunc {
+// account wraps account management handlers (settings, tokens, relay, imports).
+// Requires a web session (or single-user passwordless mode); scrobbler API
+// tokens are never accepted.
+func (s *Server) account(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.passwordSet() && !s.validSession(r) {
-			if s.st.ValidToken(requestToken(r)) {
+		u := s.sessionUser(r)
+		if u == nil {
+			u = s.passwordlessUser()
+		}
+		if u == nil {
+			if s.tokenUser(r) != nil {
 				apiError(w, 403, "web session required")
 				return
 			}
@@ -178,8 +266,20 @@ func (s *Server) admin(h http.HandlerFunc) http.HandlerFunc {
 			apiError(w, 403, "cross origin request rejected")
 			return
 		}
-		h(w, r)
+		h(w, withUsers(r, u, u))
 	}
+}
+
+// sysAdmin wraps server-administration handlers (user management, enricher retry).
+func (s *Server) sysAdmin(h http.HandlerFunc) http.HandlerFunc {
+	return s.account(func(w http.ResponseWriter, r *http.Request) {
+		u := actorFrom(r)
+		if u == nil || !u.IsAdmin {
+			apiError(w, 403, "admin access required")
+			return
+		}
+		h(w, r)
+	})
 }
 
 // loginLimiter throttles failed login attempts per remote IP and globally so
@@ -280,25 +380,33 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
+		Username string `json:"username"`
 		Password string `json:"password"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
 		apiError(w, 400, "bad request")
 		return
 	}
-	hash := s.st.Setting("password_hash")
-	if hash == "" || !checkPassword(hash, body.Password) {
+	uname := strings.TrimSpace(body.Username)
+	var u *store.User
+	var err error
+	if uname == "" && s.st.UserCount() == 1 {
+		u, err = s.st.DefaultUser()
+	} else if uname != "" {
+		u, err = s.st.UserByUsername(uname)
+	}
+	if err != nil || u == nil || u.PasswordHash == "" || !checkPassword(u.PasswordHash, body.Password) {
 		s.loginLim.fail(ip)
 		time.Sleep(250 * time.Millisecond)
-		apiError(w, 401, "wrong password")
+		apiError(w, 401, "wrong username or password")
 		return
 	}
 	s.loginLim.reset(ip)
-	if err := s.setSession(w, r); err != nil {
+	if err := s.setSession(w, r, u.ID); err != nil {
 		serverError(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true})
+	writeJSON(w, 200, map[string]any{"ok": true, "username": u.Username, "is_admin": u.IsAdmin})
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {

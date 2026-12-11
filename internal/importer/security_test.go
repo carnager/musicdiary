@@ -24,7 +24,7 @@ func TestImporterSecurityValidations(t *testing.T) {
 
 	// Invalid BaseURL schemes must be rejected.
 	for _, bad := range []string{"file:///etc/passwd", "ftp://example.com", "javascript:alert(1)", "://bad"} {
-		if _, err := m.StartListenBrainz(ListenBrainzParams{User: "alice", BaseURL: bad, Listens: true}); err == nil {
+		if _, err := m.StartListenBrainz(1, ListenBrainzParams{User: "alice", BaseURL: bad, Listens: true}); err == nil {
 			t.Fatalf("StartListenBrainz accepted invalid BaseURL %q", bad)
 		}
 	}

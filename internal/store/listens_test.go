@@ -23,7 +23,7 @@ func TestListensPaginationAndCount(t *testing.T) {
 		{Artist: "Artist C feat. Artist A", Track: "Collab", Album: "Album C", ListenedAt: base + 120},
 		{Artist: "Artist A", Track: "Song 3", Album: "Album 2", ListenedAt: base + 86400},
 	}
-	n, err := st.AddListens(ctx, ins)
+	n, err := st.AddListens(ctx, 1, ins)
 	if err != nil || n != 5 {
 		t.Fatalf("AddListens: n=%d err=%v", n, err)
 	}
@@ -33,6 +33,7 @@ func TestListensPaginationAndCount(t *testing.T) {
 	var curTS, curID int64
 	for {
 		page, err := st.Listens(ctx, ListenQuery{
+			UserID:         1,
 			Limit:          2,
 			CursorBefore:   curTS,
 			CursorBeforeID: curID,
@@ -58,6 +59,7 @@ func TestListensPaginationAndCount(t *testing.T) {
 	curTS, curID = 0, 0
 	for {
 		page, err := st.Listens(ctx, ListenQuery{
+			UserID:        1,
 			Limit:         2,
 			Ascending:     true,
 			CursorAfter:   curTS,
@@ -85,13 +87,13 @@ func TestListensPaginationAndCount(t *testing.T) {
 	}
 
 	// Artist A filter includes the featured collaboration (4 listens total).
-	res, err := st.Search(ctx, "Artist A", 5)
+	res, err := st.Search(ctx, 1, "Artist A", 5)
 	if err != nil || len(res.Artists) == 0 {
 		t.Fatalf("Search Artist A: %v", err)
 	}
 	artistA := res.Artists[0].ID
 
-	q := ListenQuery{ArtistID: artistA, Limit: 2}
+	q := ListenQuery{UserID: 1, ArtistID: artistA, Limit: 2}
 	cnt, err := st.CountListens(ctx, q)
 	if err != nil || cnt != 4 {
 		t.Fatalf("CountListens(Artist A) = %d, %v; want 4", cnt, err)
@@ -116,7 +118,7 @@ func TestListensPaginationAndCount(t *testing.T) {
 
 	// Time window + artist filter.
 	day1End := time.Date(2025, 3, 11, 0, 0, 0, 0, time.UTC).Unix()
-	if cntDay1, err := st.CountListens(ctx, ListenQuery{ArtistID: artistA, Min: base, Max: day1End}); err != nil || cntDay1 != 3 {
+	if cntDay1, err := st.CountListens(ctx, ListenQuery{UserID: 1, ArtistID: artistA, Min: base, Max: day1End}); err != nil || cntDay1 != 3 {
 		t.Fatalf("CountListens(Artist A day 1) = %d, %v; want 3", cntDay1, err)
 	}
 }
@@ -137,17 +139,17 @@ func TestArtistTracksPagination(t *testing.T) {
 		{Artist: "Band", Track: "Charlie", ListenedAt: base + 180},
 		{Artist: "Guest feat. Band", Track: "Delta", ListenedAt: base + 240},
 	}
-	if _, err := st.AddListens(ctx, ins); err != nil {
+	if _, err := st.AddListens(ctx, 1, ins); err != nil {
 		t.Fatal(err)
 	}
-	res, _ := st.Search(ctx, "Band", 5)
+	res, _ := st.Search(ctx, 1, "Band", 5)
 	artistID := res.Artists[0].ID
 
-	p1, total, err := st.ArtistTracks(ctx, artistID, 2, 0)
+	p1, total, err := st.ArtistTracks(ctx, 1, artistID, 2, 0)
 	if err != nil || total != 4 || len(p1) != 2 {
 		t.Fatalf("page1: len=%d total=%d err=%v", len(p1), total, err)
 	}
-	p2, total2, err := st.ArtistTracks(ctx, artistID, 2, 2)
+	p2, total2, err := st.ArtistTracks(ctx, 1, artistID, 2, 2)
 	if err != nil || total2 != 4 || len(p2) != 2 {
 		t.Fatalf("page2: len=%d total=%d err=%v", len(p2), total2, err)
 	}
@@ -174,7 +176,7 @@ func TestTimelineBucketDates(t *testing.T) {
 		To:     time.Date(2024, 4, 1, 0, 0, 0, 0, time.UTC).Unix(),
 		Bucket: "month",
 	}
-	tl, err := st.Timeline(ctx, rg, "month", "", 0)
+	tl, err := st.Timeline(ctx, 1, rg, "month", "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

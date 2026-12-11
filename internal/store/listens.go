@@ -212,9 +212,9 @@ func (r *Resolver) Resolve(in *ListenInput) (artistID, albumID, trackID int64, e
 	return
 }
 
-// Insert stores one listen. It returns false when the listen is a duplicate
-// (same track within 30 seconds of an existing listen).
-func (r *Resolver) Insert(in *ListenInput) (bool, error) {
+// Insert stores one listen for userID. It returns false when the listen is a
+// duplicate (same track within 30 seconds of an existing listen for that user).
+func (r *Resolver) Insert(userID int64, in *ListenInput) (bool, error) {
 	if err := in.Clean(); err != nil {
 		return false, err
 	}
@@ -233,8 +233,8 @@ func (r *Resolver) Insert(in *ListenInput) (bool, error) {
 		}
 	}
 	var dup int
-	r.tx.QueryRow(`SELECT 1 FROM listens WHERE track_id=? AND listened_at BETWEEN ? AND ? LIMIT 1`,
-		trackID, in.ListenedAt-30, in.ListenedAt+30).Scan(&dup)
+	r.tx.QueryRow(`SELECT 1 FROM listens WHERE user_id=? AND track_id=? AND listened_at BETWEEN ? AND ? LIMIT 1`,
+		userID, trackID, in.ListenedAt-30, in.ListenedAt+30).Scan(&dup)
 	if dup == 1 {
 		return false, nil
 	}
@@ -242,8 +242,8 @@ func (r *Resolver) Insert(in *ListenInput) (bool, error) {
 	if len(in.Extra) > 0 && string(in.Extra) != "null" && string(in.Extra) != "{}" {
 		extra = string(in.Extra)
 	}
-	res, err := r.tx.Exec(`INSERT OR IGNORE INTO listens(listened_at,track_id,artist_id,album_id,client,source,extra) VALUES(?,?,?,?,?,?,?)`,
-		in.ListenedAt, trackID, artistID, nullInt(albumID), nullStr(in.Client), nullStr(in.Source), extra)
+	res, err := r.tx.Exec(`INSERT OR IGNORE INTO listens(user_id,listened_at,track_id,artist_id,album_id,client,source,extra) VALUES(?,?,?,?,?,?,?,?)`,
+		userID, in.ListenedAt, trackID, artistID, nullInt(albumID), nullStr(in.Client), nullStr(in.Source), extra)
 	if err != nil {
 		return false, err
 	}
@@ -251,12 +251,12 @@ func (r *Resolver) Insert(in *ListenInput) (bool, error) {
 	return n > 0, nil
 }
 
-// AddListens inserts a batch of listens in one transaction.
-func (s *Store) AddListens(ctx context.Context, ins []ListenInput) (added int, err error) {
+// AddListens inserts a batch of listens for userID in one transaction.
+func (s *Store) AddListens(ctx context.Context, userID int64, ins []ListenInput) (added int, err error) {
 	err = s.Write(ctx, func(tx *sql.Tx) error {
 		r := NewResolver(tx)
 		for i := range ins {
-			ok, err := r.Insert(&ins[i])
+			ok, err := r.Insert(userID, &ins[i])
 			if err != nil {
 				return err
 			}
@@ -273,9 +273,9 @@ func (s *Store) AddListens(ctx context.Context, ins []ListenInput) (added int, e
 // duration is unknown.
 const nowPlayingDefault = 600
 
-// SetNowPlaying records the currently playing track. It expires after the
-// track duration (or 10 minutes when unknown).
-func (s *Store) SetNowPlaying(ctx context.Context, in ListenInput) error {
+// SetNowPlaying records the currently playing track for userID. It expires
+// after the track duration (or 10 minutes when unknown).
+func (s *Store) SetNowPlaying(ctx context.Context, userID int64, in ListenInput) error {
 	if err := in.Clean(); err != nil {
 		return err
 	}
@@ -290,8 +290,8 @@ func (s *Store) SetNowPlaying(ctx context.Context, in ListenInput) error {
 		if in.DurationMs > 0 {
 			exp = now + in.DurationMs/1000 + 30
 		}
-		_, err = tx.Exec(`INSERT OR REPLACE INTO now_playing(id,track_id,album_id,client,started_at,expires_at) VALUES(1,?,?,?,?,?)`,
-			trackID, nullInt(albumID), nullStr(in.Client), now, exp)
+		_, err = tx.Exec(`INSERT OR REPLACE INTO now_playing(user_id,track_id,album_id,client,started_at,expires_at) VALUES(?,?,?,?,?,?)`,
+			userID, trackID, nullInt(albumID), nullStr(in.Client), now, exp)
 		return err
 	})
 }
@@ -301,11 +301,11 @@ type NowPlaying struct {
 	StartedAt int64 `json:"started_at"`
 }
 
-func (s *Store) NowPlaying(ctx context.Context) (*NowPlaying, error) {
+func (s *Store) NowPlaying(ctx context.Context, userID int64) (*NowPlaying, error) {
 	var np NowPlaying
 	var albumID sql.NullInt64
 	var client sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT track_id, album_id, client, started_at FROM now_playing WHERE id=1 AND expires_at > ?`, time.Now().Unix()).
+	err := s.db.QueryRowContext(ctx, `SELECT track_id, album_id, client, started_at FROM now_playing WHERE user_id=? AND expires_at > ?`, userID, time.Now().Unix()).
 		Scan(&np.TrackID, &albumID, &client, &np.StartedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -313,7 +313,10 @@ func (s *Store) NowPlaying(ctx context.Context) (*NowPlaying, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = s.db.QueryRowContext(ctx, `SELECT t.title, t.mbid, t.msid, t.duration_ms, t.loved_at IS NOT NULL, a.id, t.credit FROM tracks t JOIN artists a ON a.id=t.artist_id WHERE t.id=?`, np.TrackID).
+	err = s.db.QueryRowContext(ctx, `SELECT t.title, t.mbid, t.msid, t.duration_ms, ut.loved_at IS NOT NULL, a.id, t.credit
+		FROM tracks t JOIN artists a ON a.id=t.artist_id
+		LEFT JOIN user_tracks ut ON ut.track_id=t.id AND ut.user_id=?
+		WHERE t.id=?`, userID, np.TrackID).
 		Scan(&np.Track, &np.TrackMBID, &np.MSID, &np.DurationMs, &np.Loved, &np.ArtistID, &np.Artist)
 	if err != nil {
 		return nil, err
@@ -328,14 +331,10 @@ func (s *Store) NowPlaying(ctx context.Context) (*NowPlaying, error) {
 	return &np, nil
 }
 
-// SettleNowPlaying updates the now-playing entry after listens came in.
-// Scrobblers submit a listen while the track is still playing (at half its
-// length or after 4 minutes), so a listen of the playing track keeps it; only
-// a listen of a track that started later ends it. Without a submission it
-// runs out with the track's duration.
-func (s *Store) SettleNowPlaying(ctx context.Context, ins []ListenInput) error {
+// SettleNowPlaying updates userID's now-playing entry after listens came in.
+func (s *Store) SettleNowPlaying(ctx context.Context, userID int64, ins []ListenInput) error {
 	var npTrack, started, expires int64
-	err := s.db.QueryRowContext(ctx, `SELECT track_id, started_at, expires_at FROM now_playing WHERE id=1`).Scan(&npTrack, &started, &expires)
+	err := s.db.QueryRowContext(ctx, `SELECT track_id, started_at, expires_at FROM now_playing WHERE user_id=?`, userID).Scan(&npTrack, &started, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -356,7 +355,7 @@ func (s *Store) SettleNowPlaying(ctx context.Context, ins []ListenInput) error {
 			if trackID == npTrack {
 				// the duration may only come with the listen
 				if in.DurationMs > 0 && expires == started+nowPlayingDefault {
-					_, err = tx.Exec(`UPDATE now_playing SET expires_at=? WHERE id=1 AND track_id=?`, started+in.DurationMs/1000+30, npTrack)
+					_, err = tx.Exec(`UPDATE now_playing SET expires_at=? WHERE user_id=? AND track_id=?`, started+in.DurationMs/1000+30, userID, npTrack)
 					if err != nil {
 						return err
 					}
@@ -364,7 +363,7 @@ func (s *Store) SettleNowPlaying(ctx context.Context, ins []ListenInput) error {
 				continue
 			}
 			if in.ListenedAt > started {
-				_, err = tx.Exec(`DELETE FROM now_playing WHERE id=1 AND track_id=? AND started_at=?`, npTrack, started)
+				_, err = tx.Exec(`DELETE FROM now_playing WHERE user_id=? AND track_id=? AND started_at=?`, userID, npTrack, started)
 				return err
 			}
 		}
@@ -392,9 +391,10 @@ type Listen struct {
 	Client     string      `json:"client,omitempty"`
 }
 
-// ListenQuery filters stored listens. Times are unix seconds; zero means
-// unbounded. Results are newest first unless Ascending is set.
+// ListenQuery filters stored listens for a specific user. Times are unix
+// seconds; zero means unbounded. Results are newest first unless Ascending is set.
 type ListenQuery struct {
+	UserID         int64
 	Min, Max       int64 // inclusive min, exclusive max
 	CursorBefore   int64 // descending cursor: listened_at
 	CursorBeforeID int64 // descending cursor: listen id (optional tie-breaker)
@@ -408,10 +408,10 @@ type ListenQuery struct {
 }
 
 const listenCols = `l.id, l.listened_at, t.id, t.title, t.mbid, t.msid, a.id, t.credit, a.mbid,
-	coalesce(al.id,0), coalesce(al.title,''), al.mbid, t.duration_ms, t.loved_at IS NOT NULL, coalesce(l.client,'')`
+	coalesce(al.id,0), coalesce(al.title,''), al.mbid, t.duration_ms, ut.loved_at IS NOT NULL, coalesce(l.client,'')`
 
-const listenJoins = ` FROM listens l JOIN tracks t ON t.id=l.track_id JOIN artists a ON a.id=l.artist_id LEFT JOIN albums al ON al.id=l.album_id`
-const artistListenJoins = ` FROM listen_artists la JOIN listens l ON l.id=la.listen_id JOIN tracks t ON t.id=l.track_id JOIN artists a ON a.id=l.artist_id LEFT JOIN albums al ON al.id=l.album_id`
+const listenJoins = ` FROM listens l JOIN tracks t ON t.id=l.track_id JOIN artists a ON a.id=l.artist_id LEFT JOIN albums al ON al.id=l.album_id LEFT JOIN user_tracks ut ON ut.user_id=l.user_id AND ut.track_id=l.track_id`
+const artistListenJoins = ` FROM listen_artists la JOIN listens l ON l.id=la.listen_id JOIN tracks t ON t.id=l.track_id JOIN artists a ON a.id=l.artist_id LEFT JOIN albums al ON al.id=l.album_id LEFT JOIN user_tracks ut ON ut.user_id=l.user_id AND ut.track_id=l.track_id`
 
 func scanListen(rows interface{ Scan(...any) error }) (Listen, error) {
 	var l Listen
@@ -424,8 +424,11 @@ func listenFilter(q ListenQuery, includeCursor bool) (timeCol, idCol string, whe
 	timeCol, idCol = "l.listened_at", "l.id"
 	if q.ArtistID > 0 {
 		timeCol, idCol = "la.listened_at", "la.listen_id"
-		where = append(where, "la.artist_id = ?")
-		args = append(args, q.ArtistID)
+		where = append(where, "la.user_id = ?", "la.artist_id = ?")
+		args = append(args, q.UserID, q.ArtistID)
+	} else {
+		where = append(where, "l.user_id = ?")
+		args = append(args, q.UserID)
 	}
 	if q.Min > 0 {
 		where = append(where, timeCol+" >= ?")
@@ -538,15 +541,20 @@ func (s *Store) attachListenCredits(ctx context.Context, ls []Listen) {
 	}
 }
 
-func (s *Store) ListenCount(ctx context.Context) (n int64, err error) {
+func (s *Store) ListenCount(ctx context.Context, userID int64) (n int64, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT count(*) FROM listens WHERE user_id=?`, userID).Scan(&n)
+	return
+}
+
+func (s *Store) TotalListenCount(ctx context.Context) (n int64, err error) {
 	err = s.db.QueryRowContext(ctx, `SELECT count(*) FROM listens`).Scan(&n)
 	return
 }
 
-func (s *Store) DeleteListen(ctx context.Context, id int64) (bool, error) {
+func (s *Store) DeleteListen(ctx context.Context, userID, id int64) (bool, error) {
 	var n int64
 	err := s.Write(ctx, func(tx *sql.Tx) error {
-		res, err := tx.Exec(`DELETE FROM listens WHERE id=?`, id)
+		res, err := tx.Exec(`DELETE FROM listens WHERE id=? AND user_id=?`, id, userID)
 		if err != nil {
 			return err
 		}
@@ -556,11 +564,11 @@ func (s *Store) DeleteListen(ctx context.Context, id int64) (bool, error) {
 	return n > 0, err
 }
 
-// DeleteListenByMSID implements ListenBrainz' delete-listen semantics.
-func (s *Store) DeleteListenByMSID(ctx context.Context, listenedAt int64, msid string) (bool, error) {
+// DeleteListenByMSID implements ListenBrainz' delete-listen semantics for userID.
+func (s *Store) DeleteListenByMSID(ctx context.Context, userID, listenedAt int64, msid string) (bool, error) {
 	var n int64
 	err := s.Write(ctx, func(tx *sql.Tx) error {
-		res, err := tx.Exec(`DELETE FROM listens WHERE listened_at=?1 AND track_id IN (SELECT id FROM tracks WHERE msid=?2 OR mbid=?2 UNION SELECT track_id FROM track_msids WHERE msid=?2)`, listenedAt, strings.ToLower(msid))
+		res, err := tx.Exec(`DELETE FROM listens WHERE user_id=?1 AND listened_at=?2 AND track_id IN (SELECT id FROM tracks WHERE msid=?3 OR mbid=?3 UNION SELECT track_id FROM track_msids WHERE msid=?3)`, userID, listenedAt, strings.ToLower(msid))
 		if err != nil {
 			return err
 		}
@@ -570,12 +578,12 @@ func (s *Store) DeleteListenByMSID(ctx context.Context, listenedAt int64, msid s
 	return n > 0, err
 }
 
-// LatestListen returns the newest listen timestamp, or 0.
-func (s *Store) LatestListen(ctx context.Context, source string) (ts int64) {
+// LatestListen returns the newest listen timestamp for userID, or 0.
+func (s *Store) LatestListen(ctx context.Context, userID int64, source string) (ts int64) {
 	if source == "" {
-		s.db.QueryRowContext(ctx, `SELECT coalesce(max(listened_at),0) FROM listens`).Scan(&ts)
+		s.db.QueryRowContext(ctx, `SELECT coalesce(max(listened_at),0) FROM listens WHERE user_id=?`, userID).Scan(&ts)
 	} else {
-		s.db.QueryRowContext(ctx, `SELECT coalesce(max(listened_at),0) FROM listens WHERE source=?`, source).Scan(&ts)
+		s.db.QueryRowContext(ctx, `SELECT coalesce(max(listened_at),0) FROM listens WHERE user_id=? AND source=?`, userID, source).Scan(&ts)
 	}
 	return
 }

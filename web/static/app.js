@@ -85,6 +85,25 @@ const img = {
 
 // ---------------------------------------------------------------- api
 let ME = null;
+let VIEW_USER = null;
+let LAST_ME_USER = undefined;
+const canEdit = () => !!(ME && ME.authenticated && (!VIEW_USER || VIEW_USER.toLowerCase() === (ME.username || '').toLowerCase()));
+const uPrefix = () => VIEW_USER ? `/u/${encodeURIComponent(VIEW_USER)}` : '';
+function uHref(path) {
+  if (!VIEW_USER) return path;
+  if (path === '/') return uPrefix();
+  return uPrefix() + path;
+}
+function dpath(path) {
+  if (!VIEW_USER) return path;
+  const sep = path.includes('?') ? '&' : '?';
+  return `${path}${sep}user=${encodeURIComponent(VIEW_USER)}`;
+}
+const dapi = (path, opts) => api(dpath(path), opts);
+function viewingCount() {
+  if (VIEW_USER && ME?.viewing) return ME.viewing.listens || 0;
+  return ME?.listens || 0;
+}
 class APIError extends Error { constructor(msg, code) { super(msg); this.code = code; } }
 async function api(path, opts = {}) {
   const o = { headers: {}, credentials: 'same-origin', ...opts };
@@ -98,7 +117,7 @@ async function api(path, opts = {}) {
   if (!r.ok) {
     if (r.status === 401 && !path.startsWith('/api/login')) {
       ME && (ME.authenticated = false);
-      if (!ME || !ME.can_read || opts.method) { navigate('/login?next=' + encodeURIComponent(location.pathname + location.search)); }
+      if (!VIEW_USER && (!ME || !ME.can_read || opts.method)) { navigate('/login?next=' + encodeURIComponent(location.pathname + location.search)); }
     }
     throw new APIError((data && (data.error || data.message)) || `HTTP ${r.status}`, r.status);
   }
@@ -292,14 +311,14 @@ function statCard(label, value, cur, prev, cls = '', prevLabel) {
 // "Janelle Monáe feat. Big Boi" with each credited artist linked
 function artistLinks(it, idKey = 'artist_id', nameKey = 'artist') {
   if (it.artists && it.artists.length > 1) {
-    return html`${it.artists.map((a) => html`<a href="/artist/${a.id}">${a.name}</a>${a.join || ''}`)}`;
+    return html`${it.artists.map((a) => html`<a href="${uHref(`/artist/${a.id}`)}">${a.name}</a>${a.join || ''}`)}`;
   }
-  return html`<a href="/artist/${it[idKey]}">${it[nameKey]}</a>`;
+  return html`<a href="${uHref(`/artist/${it[idKey]}`)}">${it[nameKey]}</a>`;
 }
 function movement(it) {
   if (it.prev_rank === undefined || it.prev_rank === null) {
     return it.is_new
-      ? html`<span class="mv new" title="First time in your diary">new</span>`
+      ? html`<span class="mv new" title="First time in this diary">new</span>`
       : html`<span class="mv same" title="Not played in previous period">—</span>`;
   }
   const d = it.prev_rank - it.rank;
@@ -311,7 +330,7 @@ function loveBtn(trackId, loved) {
   return html`<button class="icon-btn love ${loved ? 'on' : ''}" data-love="${trackId}" title="${loved ? 'Unlove' : 'Love'}">${raw(icons.heart)}</button>`;
 }
 function topRow(kind, it, max, { showMove = true, compact = false } = {}) {
-  const href = kind === 'artists' ? `/artist/${it.id}` : kind === 'albums' ? `/album/${it.id}` : `/track/${it.id}`;
+  const href = uHref(kind === 'artists' ? `/artist/${it.id}` : kind === 'albums' ? `/album/${it.id}` : `/track/${it.id}`);
   const src = kind === 'artists' ? img.artist(it.id) : kind === 'albums' ? img.album(it.id) : (it.album_id ? img.album(it.album_id) : img.artist(it.artist_id));
   const sub = kind === 'artists' ? '' : artistLinks(it);
   return html`<div class="ritem ${kind === 'artists' ? 'artist' : ''}">
@@ -319,12 +338,12 @@ function topRow(kind, it, max, { showMove = true, compact = false } = {}) {
     <a href="${href}"><img src="${src}" loading="lazy" alt=""></a>
     <div class="info"><div class="t"><a href="${href}">${it.name}</a></div>${sub ? html`<div class="a">${sub}</div>` : ''}
       ${compact ? '' : html`<div class="bar"><i style="width:${(100 * it.plays / max).toFixed(1)}%"></i></div>`}</div>
-    <div class="plays">${kind === 'tracks' && ME.authenticated ? loveBtn(it.id, it.loved) : ''}${fmt(it.plays)}<small>${showMove ? movement(it) : 'plays'}</small></div>
+    <div class="plays">${kind === 'tracks' && canEdit() ? loveBtn(it.id, it.loved) : ''}${fmt(it.plays)}<small>${showMove ? movement(it) : 'plays'}</small></div>
   </div>`;
 }
 function tile(kind, it, { rank, sub } = {}) {
   const isArtist = kind === 'artist';
-  const href = isArtist ? `/artist/${it.id}` : `/album/${it.id}`;
+  const href = uHref(isArtist ? `/artist/${it.id}` : `/album/${it.id}`);
   return html`<a class="tile ${kind}" href="${href}">
     <div class="art"><img src="${isArtist ? img.artist(it.id) : img.album(it.id)}" loading="lazy" alt="">${rank ? html`<span class="rank-badge">#${rank}</span>` : ''}</div>
     <div class="name">${it.name || it.title}</div>
@@ -333,11 +352,11 @@ function tile(kind, it, { rank, sub } = {}) {
 }
 function listenRow(l) {
   return html`<div class="lrow" data-row="${l.id}">
-    <a href="${l.album_id ? `/album/${l.album_id}` : `/track/${l.track_id}`}"><img src="${img.listen(l)}" loading="lazy" alt=""></a>
-    <div style="min-width:0"><div class="t"><a href="/track/${l.track_id}">${l.track}</a></div><div class="a">${artistLinks(l)}</div></div>
-    <div class="al">${l.album ? html`<a href="/album/${l.album_id}">${l.album}</a>` : ''}</div>
+    <a href="${uHref(l.album_id ? `/album/${l.album_id}` : `/track/${l.track_id}`)}"><img src="${img.listen(l)}" loading="lazy" alt=""></a>
+    <div style="min-width:0"><div class="t"><a href="${uHref(`/track/${l.track_id}`)}">${l.track}</a></div><div class="a">${artistLinks(l)}</div></div>
+    <div class="al">${l.album ? html`<a href="${uHref(`/album/${l.album_id}`)}">${l.album}</a>` : ''}</div>
     <div class="time" title="${new Date(l.listened_at * 1000).toLocaleString()}">${(Date.now() / 1000 - l.listened_at) < 86400 ? ago(l.listened_at) : timeFmt.format(new Date(l.listened_at * 1000))}</div>
-    <div class="acts">${ME.authenticated ? html`${loveBtn(l.track_id, l.loved)}<button class="icon-btn del" data-del="${l.id}" title="Delete listen">${raw(icons.trash)}</button>` : ''}</div>
+    <div class="acts">${canEdit() ? html`${loveBtn(l.track_id, l.loved)}<button class="icon-btn del" data-del="${l.id}" title="Delete listen">${raw(icons.trash)}</button>` : ''}</div>
   </div>`;
 }
 function groupByDay(listens, prevDay) {
@@ -376,7 +395,8 @@ function listensHref(params) {
     if (v !== undefined && v !== null && v !== '') p.set(k, String(v));
   }
   const s = p.toString();
-  return s ? '/listens?' + s : '/listens';
+  const base = uHref('/listens');
+  return s ? base + '?' + s : base;
 }
 function monthRange(ym) {
   const [y, m] = ym.split('-').map(Number);
@@ -430,7 +450,7 @@ async function openCollageModal(rp, label) {
 
   let albums = [];
   try {
-    const res = await api('/api/stats/top/albums?limit=25&' + rp);
+    const res = await dapi('/api/stats/top/albums?limit=25&' + rp);
     albums = res.items || [];
   } catch (err) {
     toast(err.message, true);
@@ -608,13 +628,13 @@ document.addEventListener('click', async (e) => {
 async function pageOverview(view, q) {
   const rp = rangeParams(q);
   const [ov, artists, albums, tracks, tl, clock, disc] = await Promise.all([
-    api('/api/stats/overview?' + rp),
-    api('/api/stats/top/artists?limit=10&' + rp),
-    api('/api/stats/top/albums?limit=12&' + rp),
-    api('/api/stats/top/tracks?limit=10&' + rp),
-    api('/api/stats/timeline?' + rp),
-    api('/api/stats/clock?' + rp),
-    api('/api/stats/discoveries?limit=6&' + rp),
+    dapi('/api/stats/overview?' + rp),
+    dapi('/api/stats/top/artists?limit=10&' + rp),
+    dapi('/api/stats/top/albums?limit=12&' + rp),
+    dapi('/api/stats/top/tracks?limit=10&' + rp),
+    dapi('/api/stats/timeline?' + rp),
+    dapi('/api/stats/clock?' + rp),
+    dapi('/api/stats/discoveries?limit=6&' + rp),
   ]);
   const c = ov.current, p = ov.previous || {};
   const hasPrev = !!ov.previous;
@@ -625,8 +645,8 @@ async function pageOverview(view, q) {
   const maxA = artists.items[0]?.plays || 1, maxT = tracks.items[0]?.plays || 1;
   const top1 = artists.items[0];
   const noData = c.listens === 0;
-  const notice = !ME.password_set && ME.authenticated ? html`<div class="notice">No password is set, so anyone who can reach this server can change your data. <a href="/settings">Set a password</a></div>` : '';
-  const firstRun = ME.listens === 0 ? html`<div class="card" style="margin-bottom:24px"><div class="row wrap"><div><h2>No listens yet</h2><div class="muted">Import from Last.fm or ListenBrainz, or point a scrobbler at this server.</div></div><span class="spacer"></span><a class="btn" href="/settings#scrobbling">Connect a scrobbler</a><button class="primary" data-go="/import">Import history</button></div></div>` : '';
+  const notice = !ME.password_set && canEdit() ? html`<div class="notice">No password is set, so anyone who can reach this server can change your data. <a href="/settings">Set a password</a></div>` : '';
+  const firstRun = canEdit() && viewingCount() === 0 ? html`<div class="card" style="margin-bottom:24px"><div class="row wrap"><div><h2>No listens yet</h2><div class="muted">Import from Last.fm or ListenBrainz, or point a scrobbler at this server.</div></div><span class="spacer"></span><a class="btn" href="/settings#scrobbling">Connect a scrobbler</a><button class="primary" data-go="/import">Import history</button></div></div>` : '';
 
   view.innerHTML = html`
   ${notice}${firstRun}
@@ -651,19 +671,19 @@ async function pageOverview(view, q) {
     ${barChart(tl.buckets, { unit: tl.unit, link: (b) => b.from ? listensHref({ from: b.from, to: b.to }) : '' })}
   </section>
   <section class="section">
-    <div class="section-head"><h2>Top artists</h2><a class="more" href="/charts/artists${qs}">Full chart</a></div>
+    <div class="section-head"><h2>Top artists</h2><a class="more" href="${uHref('/charts/artists')}${qs}">Full chart</a></div>
     <div class="podium">
-      <a class="hero-tile" href="/artist/${top1.id}"><img src="${img.artist(top1.id)}" alt=""><span class="rank-badge">#1</span><div class="cap"><div class="n">${top1.name}</div><div class="s">${plural(top1.plays, 'scrobble')} · ${fmtDurText(top1.seconds)}</div></div></a>
+      <a class="hero-tile" href="${uHref(`/artist/${top1.id}`)}"><img src="${img.artist(top1.id)}" alt=""><span class="rank-badge">#1</span><div class="cap"><div class="n">${top1.name}</div><div class="s">${plural(top1.plays, 'scrobble')} · ${fmtDurText(top1.seconds)}</div></div></a>
       <div class="rlist">${artists.items.slice(1).map((it) => topRow('artists', it, maxA, { showMove: hasPrev }))}</div>
     </div>
   </section>
   <section class="section">
-    <div class="section-head"><h2>Top albums</h2><div class="row" style="gap:14px">${albums.items.length ? html`<button class="ghost small" id="btn-collage">Collage</button>` : ''}<a class="more" href="/charts/albums${qs}">Full chart</a></div></div>
+    <div class="section-head"><h2>Top albums</h2><div class="row" style="gap:14px">${albums.items.length ? html`<button class="ghost small" id="btn-collage">Collage</button>` : ''}<a class="more" href="${uHref('/charts/albums')}${qs}">Full chart</a></div></div>
     <div class="tiles">${albums.items.map((it) => tile('album', it, { rank: it.rank, sub: html`${it.artist} · ${plural(it.plays, 'play')}` }))}</div>
   </section>
   <div class="grid-2 section">
     <section>
-      <div class="section-head"><h2>Top tracks</h2><a class="more" href="/charts/tracks${qs}">Full chart</a></div>
+      <div class="section-head"><h2>Top tracks</h2><a class="more" href="${uHref('/charts/tracks')}${qs}">Full chart</a></div>
       <div class="rlist">${tracks.items.map((it) => topRow('tracks', it, maxT, { showMove: hasPrev }))}</div>
     </section>
     <section>
@@ -680,7 +700,7 @@ async function pageOverview(view, q) {
     </section>
   </div>
   ${r.period !== 'all' && disc.new_artists.length ? html`<section class="section">
-    <div class="section-head"><h2>New artists</h2><a class="more" href="/discoveries${qs}">More</a></div>
+    <div class="section-head"><h2>New artists</h2><a class="more" href="${uHref('/discoveries')}${qs}">More</a></div>
     <div class="tiles">${disc.new_artists.map((d) => tile('artist', d, { sub: html`<span class="tag new">new</span> ${plural(d.plays, 'play')}` }))}</div>
   </section>` : ''}
   `}`.s;
@@ -693,7 +713,7 @@ async function pageCharts(view, q, kind) {
   if (!['artists', 'albums', 'tracks'].includes(kind)) kind = 'artists';
   const rp = rangeParams(q);
   const limit = 50;
-  const first = await api(`/api/stats/top/${kind}?limit=${limit}&` + rp);
+  const first = await dapi(`/api/stats/top/${kind}?limit=${limit}&` + rp);
   const r = first.range;
   const pq = new URLSearchParams(q);
   if (!pq.get('period')) pq.set('period', r.period);
@@ -701,7 +721,7 @@ async function pageCharts(view, q, kind) {
   const max = first.items[0]?.plays || 1;
   view.innerHTML = html`
     <div class="page-head"><div><h1 class="page-title">${r.label}</h1><div class="page-sub">${plural(first.total, kind.slice(0, -1))} played</div></div>${periodControl(r, pq)}</div>
-    <div class="tabs" style="align-items:center">${['artists', 'albums', 'tracks'].map((k) => html`<a href="/charts/${k}?${pq}" class="${k === kind ? 'on' : ''}">${k[0].toUpperCase() + k.slice(1)}</a>`)}
+    <div class="tabs" style="align-items:center">${['artists', 'albums', 'tracks'].map((k) => html`<a href="${uHref(`/charts/${k}`)}?${pq}" class="${k === kind ? 'on' : ''}">${k[0].toUpperCase() + k.slice(1)}</a>`)}
       ${kind === 'albums' && first.items.length ? html`<span class="spacer"></span><button class="btn small" id="btn-collage" style="margin-bottom:6px">Collage</button>` : ''}</div>
     <div class="rlist" id="chart-list">${first.items.length ? first.items.map((it) => topRow(kind, it, max, { showMove: hasPrev })) : empty('No listens in this period')}</div>
     ${first.total > limit ? html`<div style="text-align:center;margin-top:20px"><button class="btn" id="more">Show more</button></div>` : ''}
@@ -713,7 +733,7 @@ async function pageCharts(view, q, kind) {
   const more = $('#more', view);
   more && more.addEventListener('click', async () => {
     more.disabled = true;
-    const next = await api(`/api/stats/top/${kind}?limit=${limit}&offset=${offset}&` + rp);
+    const next = await dapi(`/api/stats/top/${kind}?limit=${limit}&offset=${offset}&` + rp);
     $('#chart-list', view).insertAdjacentHTML('beforeend', next.items.map((it) => topRow(kind, it, max, { showMove: hasPrev }).s).join(''));
     offset += limit;
     more.disabled = false;
@@ -726,33 +746,34 @@ function listenFilterBanner(res, q) {
     const p = new URLSearchParams(q);
     drop.forEach((k) => p.delete(k));
     const s = p.toString();
-    return s ? '/listens?' + s : '/listens';
+    const base = uHref('/listens');
+    return s ? base + '?' + s : base;
   };
   if (res.track) {
     const t = res.track;
     const pic = t.album_id ? img.album(t.album_id) : img.artist(t.artist_id);
     return html`<div class="filter-bar">
-      <a href="/track/${t.id}"><img src="${pic}" alt=""></a>
-      <div class="info"><div class="k">Track</div><div class="n"><a href="/track/${t.id}">${t.title}</a></div><div class="sub">${artistLinks(t)}${t.album ? html` · <a href="/album/${t.album_id}">${t.album}</a>` : ''}</div></div>
-      <a class="btn small" href="/track/${t.id}">Track page</a>
+      <a href="${uHref(`/track/${t.id}`)}"><img src="${pic}" alt=""></a>
+      <div class="info"><div class="k">Track</div><div class="n"><a href="${uHref(`/track/${t.id}`)}">${t.title}</a></div><div class="sub">${artistLinks(t)}${t.album ? html` · <a href="${uHref(`/album/${t.album_id}`)}">${t.album}</a>` : ''}</div></div>
+      <a class="btn small" href="${uHref(`/track/${t.id}`)}">Track page</a>
       <a class="ghost small btn" href="${clearHref(['track_id'])}">Clear</a>
     </div>`;
   }
   if (res.album) {
     const a = res.album;
     return html`<div class="filter-bar">
-      <a href="/album/${a.id}"><img src="${img.album(a.id)}" alt=""></a>
-      <div class="info"><div class="k">Album</div><div class="n"><a href="/album/${a.id}">${a.title}</a></div><div class="sub"><a href="/artist/${a.artist_id}">${a.artist}</a></div></div>
-      <a class="btn small" href="/album/${a.id}">Album page</a>
+      <a href="${uHref(`/album/${a.id}`)}"><img src="${img.album(a.id)}" alt=""></a>
+      <div class="info"><div class="k">Album</div><div class="n"><a href="${uHref(`/album/${a.id}`)}">${a.title}</a></div><div class="sub"><a href="${uHref(`/artist/${a.artist_id}`)}">${a.artist}</a></div></div>
+      <a class="btn small" href="${uHref(`/album/${a.id}`)}">Album page</a>
       <a class="ghost small btn" href="${clearHref(['album_id'])}">Clear</a>
     </div>`;
   }
   if (res.artist) {
     const a = res.artist;
     return html`<div class="filter-bar artist">
-      <a href="/artist/${a.id}"><img src="${img.artist(a.id)}" alt=""></a>
-      <div class="info"><div class="k">Artist</div><div class="n"><a href="/artist/${a.id}">${a.name}</a></div></div>
-      <a class="btn small" href="/artist/${a.id}">Artist page</a>
+      <a href="${uHref(`/artist/${a.id}`)}"><img src="${img.artist(a.id)}" alt=""></a>
+      <div class="info"><div class="k">Artist</div><div class="n"><a href="${uHref(`/artist/${a.id}`)}">${a.name}</a></div></div>
+      <a class="btn small" href="${uHref(`/artist/${a.id}`)}">Artist page</a>
       <a class="ghost small btn" href="${clearHref(['artist_id'])}">Clear</a>
     </div>`;
   }
@@ -782,7 +803,7 @@ async function pageListens(view, q) {
       if (order === 'asc') { p.set('after', cursor.ts); p.set('after_id', cursor.id); }
       else { p.set('before', cursor.ts); p.set('before_id', cursor.id); }
     }
-    return '/api/listens?' + p.toString();
+    return dpath('/api/listens?' + p.toString());
   };
   const link = (changes) => {
     const p = new URLSearchParams(q);
@@ -790,7 +811,8 @@ async function pageListens(view, q) {
       if (v === null || v === '') p.delete(k); else p.set(k, v);
     }
     const s = p.toString();
-    return s ? '/listens?' + s : '/listens';
+    const base = uHref('/listens');
+    return s ? base + '?' + s : base;
   };
 
   const first = await api(apiUrl(null));
@@ -813,17 +835,17 @@ async function pageListens(view, q) {
     if (from) p.set('from', from);
     if (to) p.set('to', to);
     if (order === 'asc') p.set('order', 'asc');
-    return '/api/export?' + p.toString();
+    return dpath('/api/export?' + p.toString());
   };
 
   view.innerHTML = html`
     <div class="page-head">
       <div>
         <h1 class="page-title">${title}</h1>
-        <div class="page-sub">${plural(first.total, 'scrobble')}${rangeText ? ` · ${rangeText}` : (filtered ? '' : ' in your diary')}</div>
+        <div class="page-sub">${plural(first.total, 'scrobble')}${rangeText ? ` · ${rangeText}` : (filtered ? '' : ' in this diary')}</div>
       </div>
       <div class="listen-controls">
-        ${ME.authenticated ? html`<button class="primary small" id="log-listen">${raw(icons.plus)} Log listen</button>` : ''}
+        ${canEdit() ? html`<button class="primary small" id="log-listen">${raw(icons.plus)} Log listen</button>` : ''}
         <div class="seg">
           <button data-go="${link({ order: null })}" class="${order === 'desc' ? 'on' : ''}">Newest</button>
           <button data-go="${link({ order: 'asc' })}" class="${order === 'asc' ? 'on' : ''}">Oldest</button>
@@ -861,7 +883,7 @@ async function pageListens(view, q) {
     if (box.children.length) {
       sentinel.innerHTML = `<span class="faint">${order === 'asc' ? 'No newer listens.' : 'No older listens.'}</span>`;
     } else if (filtered) {
-      sentinel.innerHTML = empty('No listens match this filter', html`<a href="/listens">Show all listens</a>`).s;
+      sentinel.innerHTML = empty('No listens match this filter', html`<a href="${uHref('/listens')}">Show all listens</a>`).s;
     } else {
       sentinel.innerHTML = empty('No listens yet', 'Import your history or connect a scrobbler.').s;
     }
@@ -906,7 +928,7 @@ async function pageDiscoveries(view, q) {
   const rp = rangeParams(q);
   if (!q.get('period')) rp.set('period', store.get('md-disc-period', 'month'));
   else store.set('md-disc-period', q.get('period'));
-  const d = await api('/api/stats/discoveries?limit=60&' + rp);
+  const d = await dapi('/api/stats/discoveries?limit=60&' + rp);
   const r = d.range;
   const pq = new URLSearchParams(q);
   pq.set('period', r.period);
@@ -917,7 +939,7 @@ async function pageDiscoveries(view, q) {
         ${r.period === 'all' ? html`
           <div class="big">${fmt(d.count_artists)}</div>
           <div class="muted">artists discovered since ${new Date(r.from * 1000).getFullYear()}</div>
-          <div class="faint small">${plural(d.total_listens, 'scrobble')} across your full diary</div>
+          <div class="faint small">${plural(d.total_listens, 'scrobble')} across the full diary</div>
         ` : html`
           <div class="big">${pct(d.discovery_rate)}</div>
           <div class="muted">of listens in this period were artists heard for the first time</div>
@@ -937,8 +959,8 @@ async function pageDiscoveries(view, q) {
       ${barChart(d.timeline, { unit: r.bucket === 'hour' ? 'day' : r.bucket, cls: 'new', noun: 'new artist', h: 160 })}
     </section>
     <section class="section">
-      <div class="section-head"><h2>Artists you discovered</h2><span class="faint small">sorted by plays in this period</span></div>
-      ${d.new_artists.length ? html`<div class="tiles">${d.new_artists.map((x) => html`<a class="tile artist dtile" href="/artist/${x.id}">
+      <div class="section-head"><h2>Artists discovered</h2><span class="faint small">sorted by plays in this period</span></div>
+      ${d.new_artists.length ? html`<div class="tiles">${d.new_artists.map((x) => html`<a class="tile artist dtile" href="${uHref(`/artist/${x.id}`)}">
         <div class="art"><img src="${img.artist(x.id)}" loading="lazy" alt=""></div>
         <div class="name">${x.name}</div>
         <div class="sub">${plural(x.plays, 'play')}${x.total_plays > x.plays ? ` · ${fmt(x.total_plays)} total` : ''}</div>
@@ -949,11 +971,11 @@ async function pageDiscoveries(view, q) {
       <div class="tiles">${d.new_albums.slice(0, 24).map((x) => tile('album', x, { sub: html`${x.artist} · ${plural(x.plays, 'play')}` }))}</div></section>` : ''}
     <div class="grid-2 section">
       <section><div class="section-head"><h2>Most played new tracks</h2></div>
-        <div class="rlist">${d.new_tracks.slice(0, 15).map((x, i) => html`<div class="ritem compact"><div class="rk">${i + 1}</div><div class="info"><div class="t"><a href="/track/${x.id}">${x.name}</a></div><div class="a">${x.artist} · first ${fmtDate(x.first_listen)}</div></div><div class="plays">${fmt(x.plays)}<small>plays</small></div></div>`)}</div>
+        <div class="rlist">${d.new_tracks.slice(0, 15).map((x, i) => html`<div class="ritem compact"><div class="rk">${i + 1}</div><div class="info"><div class="t"><a href="${uHref(`/track/${x.id}`)}">${x.name}</a></div><div class="a">${x.artist} · first ${fmtDate(x.first_listen)}</div></div><div class="plays">${fmt(x.plays)}<small>plays</small></div></div>`)}</div>
         ${d.new_tracks.length ? '' : empty('No new tracks')}
       </section>
       <section><div class="section-head"><h2>Comebacks</h2><span class="faint small">back after 6+ months</span></div>
-        ${d.comebacks.length ? html`<div class="rlist">${d.comebacks.slice(0, 15).map((x) => html`<div class="ritem artist"><div class="rk"></div><a href="/artist/${x.id}"><img src="${img.artist(x.id)}" loading="lazy" alt=""></a><div class="info"><div class="t"><a href="/artist/${x.id}">${x.name}</a></div><div class="a">after ${x.gap_days >= 365 ? (x.gap_days / 365).toFixed(1) + ' years' : Math.round(x.gap_days / 30) + ' months'}</div></div><div class="plays">${fmt(x.plays)}<small>plays</small></div></div>`)}</div>` : html`<div class="card">${empty('No comebacks in this period')}</div>`}
+        ${d.comebacks.length ? html`<div class="rlist">${d.comebacks.slice(0, 15).map((x) => html`<div class="ritem artist"><div class="rk"></div><a href="${uHref(`/artist/${x.id}`)}"><img src="${img.artist(x.id)}" loading="lazy" alt=""></a><div class="info"><div class="t"><a href="${uHref(`/artist/${x.id}`)}">${x.name}</a></div><div class="a">after ${x.gap_days >= 365 ? (x.gap_days / 365).toFixed(1) + ' years' : Math.round(x.gap_days / 30) + ' months'}</div></div><div class="plays">${fmt(x.plays)}<small>plays</small></div></div>`)}</div>` : html`<div class="card">${empty('No comebacks in this period')}</div>`}
       </section>
     </div>`.s;
   bindPeriod(view, pq);
@@ -1023,7 +1045,7 @@ function bindEntityListens(view, kind, id, list, r) {
     btn.disabled = true;
     btn.textContent = 'Loading…';
     try {
-      const res = await api(`/api/listens?${kind}=${id}&limit=50${minParam}&before=${last.listened_at}&before_id=${last.id}`);
+      const res = await dapi(`/api/listens?${kind}=${id}&limit=50${minParam}&before=${last.listened_at}&before_id=${last.id}`);
       const ls = res.listens || [];
       if (ls.length) {
         appendListens(box, ls);
@@ -1047,7 +1069,7 @@ const LINK_NAMES = { homepage: 'Website', bandcamp: 'Bandcamp', discogs: 'Discog
 async function pageArtist(view, q, id) {
   const ep = entityRangeQuery(q);
   const qs = ep.toString();
-  const d = await api(`/api/artists/${id}${qs ? '?' + qs : ''}`);
+  const d = await dapi(`/api/artists/${id}${qs ? '?' + qs : ''}`);
   const a = d.artist, info = a.info || {}, r = d.range || { period: 'all', label: 'All time' };
   const pq = new URLSearchParams(q);
   if (!pq.get('period')) pq.set('period', r.period);
@@ -1064,11 +1086,11 @@ async function pageArtist(view, q, id) {
   const bg = d.has_background ? html`<div class="bg" style="background-image:url('${img.artist(a.id)}?v=bg')"></div>` : html`<div class="bg blur" style="background-image:url('${img.artist(a.id)}')"></div>`;
   view.innerHTML = html`
     <div class="ent-hero">${bg}
-      ${ME.authenticated ? html`<div class="acts"><button class="icon-btn" id="refresh" title="Refresh metadata">${raw(icons.refresh)}</button></div>` : ''}
+      ${canEdit() ? html`<div class="acts"><button class="icon-btn" id="refresh" title="Refresh metadata">${raw(icons.refresh)}</button></div>` : ''}
       <div class="in"><img class="pic" src="${img.artist(a.id)}" alt="">
         <div><div class="kicker">${info.type || 'Artist'}</div><h1>${a.name}</h1>
           <div class="meta">${[info.disambiguation, info.area || info.country, years, info.deezer_fans ? fmt(info.deezer_fans) + ' fans on Deezer' : ''].filter(Boolean).map((x) => html`<span>${x}</span>`)}</div>
-          ${genres.length ? html`<div class="tags" style="margin-top:12px">${genres.map((g) => html`<a class="tag" href="/tag/${encodeURIComponent(g)}">${g}</a>`)}</div>` : ''}
+          ${genres.length ? html`<div class="tags" style="margin-top:12px">${genres.map((g) => html`<a class="tag" href="${uHref(`/tag/${encodeURIComponent(g)}`)}">${g}</a>`)}</div>` : ''}
         </div>
       </div>
     </div>
@@ -1091,7 +1113,7 @@ async function pageArtist(view, q, id) {
         ${d.albums.length ? html`<div class="tiles" style="grid-template-columns:repeat(auto-fill,minmax(130px,1fr))">${d.albums.map((al) => tile('album', al, { sub: plural(al.plays, 'play') }))}</div>` : empty('No albums')}</section>
     </div>
     ${collabs.length ? html`<section class="section"><div class="section-head"><h2>Collaborators</h2><span class="faint small">${plural(collabs.length, 'artist')}</span></div>
-      <div class="collab-strip">${collabs.map((c) => html`<a class="collab-chip" href="/artist/${c.id}"><img src="${img.artist(c.id)}" loading="lazy" alt=""><div><div class="n">${c.name}</div><div class="s">${plural(c.plays, 'play')} · ${plural(c.tracks, 'track')}</div></div></a>`)}</div>
+      <div class="collab-strip">${collabs.map((c) => html`<a class="collab-chip" href="${uHref(`/artist/${c.id}`)}"><img src="${img.artist(c.id)}" loading="lazy" alt=""><div><div class="n">${c.name}</div><div class="s">${plural(c.plays, 'play')} · ${plural(c.tracks, 'track')}</div></div></a>`)}</div>
     </section>` : ''}
     ${entityListensBlock('artist_id', a.id, totalPlays, d.recent, r, d.timeline)}`}`.s;
   bindPeriod(view, pq, { persist: false });
@@ -1110,7 +1132,7 @@ async function pageArtist(view, q, id) {
         if (shown < loaded.length) {
           batch = loaded.slice(shown);
         } else {
-          const next = await api(`/api/artists/${id}/tracks?limit=50&offset=${loaded.length}${qs ? '&' + qs : ''}`);
+          const next = await dapi(`/api/artists/${id}/tracks?limit=50&offset=${loaded.length}${qs ? '&' + qs : ''}`);
           batch = next.tracks || [];
           loaded = loaded.concat(batch);
         }
@@ -1146,7 +1168,7 @@ function bindRefresh(view, kind, id) {
 async function pageAlbum(view, q, id) {
   const ep = entityRangeQuery(q);
   const qs = ep.toString();
-  const d = await api(`/api/albums/${id}${qs ? '?' + qs : ''}`);
+  const d = await dapi(`/api/albums/${id}${qs ? '?' + qs : ''}`);
   const a = d.album, info = a.info || {}, r = d.range || { period: 'all', label: 'All time' };
   const pq = new URLSearchParams(q);
   if (!pq.get('period')) pq.set('period', r.period);
@@ -1156,13 +1178,13 @@ async function pageAlbum(view, q, id) {
   const maxT = d.tracks[0]?.plays || 1;
   view.innerHTML = html`
     <div class="ent-hero album"><div class="bg blur" style="background-image:url('${img.album(a.id)}')"></div>
-      ${ME.authenticated ? html`<div class="acts"><button class="icon-btn" id="refresh" title="Refresh metadata">${raw(icons.refresh)}</button></div>` : ''}
+      ${canEdit() ? html`<div class="acts"><button class="icon-btn" id="refresh" title="Refresh metadata">${raw(icons.refresh)}</button></div>` : ''}
       <div class="in"><img class="pic" src="${img.album(a.id)}" alt="">
         <div><div class="kicker">${[info.type || 'Album', ...(info.secondary_types || [])].join(' · ')}</div><h1>${a.title}</h1>
-          <div class="meta"><a href="/artist/${a.artist_id}"><b>${a.artist}</b></a>${info.year ? html`<span>${info.year}</span>` : ''}
+          <div class="meta"><a href="${uHref(`/artist/${a.artist_id}`)}"><b>${a.artist}</b></a>${info.year ? html`<span>${info.year}</span>` : ''}
             ${safeURL(info.musicbrainz_url) ? html`<a href="${safeURL(info.musicbrainz_url)}" target="_blank" rel="noopener">MusicBrainz ↗</a>` : ''}
             ${safeURL(info.deezer_url) ? html`<a href="${safeURL(info.deezer_url)}" target="_blank" rel="noopener">Deezer ↗</a>` : ''}</div>
-          ${genres.length ? html`<div class="tags" style="margin-top:12px">${genres.map((g) => html`<a class="tag" href="/tag/${encodeURIComponent(g)}">${g}</a>`)}</div>` : ''}
+          ${genres.length ? html`<div class="tags" style="margin-top:12px">${genres.map((g) => html`<a class="tag" href="${uHref(`/tag/${encodeURIComponent(g)}`)}">${g}</a>`)}</div>` : ''}
         </div></div>
     </div>
     <div class="ent-toolbar">
@@ -1172,7 +1194,7 @@ async function pageAlbum(view, q, id) {
     ${entityStatsBlock(a, d.stats, 'album_id', r, d.timeline)}
     ${totalPlays === 0 ? html`<div class="card section">${empty('No listens in this period')}</div>` : html`
     <div class="grid-2 section">
-      <section><div class="section-head"><h2>Tracks you played</h2></div>
+      <section><div class="section-head"><h2>Tracks played</h2></div>
         <div class="rlist">${d.tracks.map((t, i) => topRow('tracks', { ...t, name: t.title, rank: i + 1, album_id: a.id }, maxT, { showMove: false }))}</div></section>
       <section>${d.timeline ? html`<div class="section-head"><h2>Listening history</h2></div><div class="card">${barChart(d.timeline.buckets, { unit: d.timeline.unit, h: 170, link: (b) => b.from ? listensHref({ album_id: a.id, from: b.from, to: b.to }) : '' })}</div>` : ''}</section>
     </div>
@@ -1185,7 +1207,7 @@ async function pageAlbum(view, q, id) {
 async function pageTrack(view, q, id) {
   const ep = entityRangeQuery(q);
   const qs = ep.toString();
-  const d = await api(`/api/tracks/${id}${qs ? '?' + qs : ''}`);
+  const d = await dapi(`/api/tracks/${id}${qs ? '?' + qs : ''}`);
   const t = d.track, r = d.range || { period: 'all', label: 'All time' };
   const pq = new URLSearchParams(q);
   if (!pq.get('period')) pq.set('period', r.period);
@@ -1196,12 +1218,12 @@ async function pageTrack(view, q, id) {
     <div class="ent-hero track"><div class="bg blur" style="background-image:url('${pic}')"></div>
       <div class="in"><img class="pic" src="${pic}" alt="">
         <div style="flex:1;min-width:0"><div class="kicker">Track</div><h1>${t.title}</h1>
-          <div class="meta"><b>${artistLinks(t)}</b>${t.album ? html`<a href="/album/${t.album_id}">${t.album}</a>` : ''}
+          <div class="meta"><b>${artistLinks(t)}</b>${t.album ? html`<a href="${uHref(`/album/${t.album_id}`)}">${t.album}</a>` : ''}
             ${t.duration_ms ? html`<span>${Math.floor(t.duration_ms / 60000)}:${String(Math.round(t.duration_ms / 1000) % 60).padStart(2, '0')}</span>` : ''}
             ${t.mbid ? html`<a href="https://musicbrainz.org/recording/${t.mbid}" target="_blank" rel="noopener">MusicBrainz ↗</a>` : ''}
             ${t.loved_at ? html`<span>loved ${fmtDate(t.loved_at)}</span>` : ''}</div>
         </div>
-        ${ME.authenticated ? html`<div>${loveBtn(t.id, !!t.loved_at)}</div>` : ''}
+        ${canEdit() ? html`<div>${loveBtn(t.id, !!t.loved_at)}</div>` : ''}
       </div>
     </div>
     <div class="ent-toolbar">
@@ -1220,8 +1242,8 @@ async function pageExplore(view, q) {
   rp.set('period', q.get('period') || 'all');
   for (const k of ['date', 'from', 'to']) if (q.get(k)) rp.set(k, q.get(k));
   const [ins, ms] = await Promise.all([
-    api('/api/stats/insights?' + rp),
-    api('/api/stats/milestones'),
+    dapi('/api/stats/insights?' + rp),
+    dapi('/api/stats/milestones'),
   ]);
   const r = ins.range;
   const pq = new URLSearchParams(q);
@@ -1252,7 +1274,7 @@ async function pageExplore(view, q) {
     <section class="card">
       <div class="section-head"><h2>Top genres</h2><span class="faint small">${plural(ins.tagged_artists, 'enriched artist')}</span></div>
       ${ins.genres.length ? html`<div class="genre-grid">${ins.genres.slice(0, 24).map((g) => html`
-        <a class="bar-row" href="/tag/${encodeURIComponent(g.name)}${tagQs}">
+        <a class="bar-row" href="${uHref(`/tag/${encodeURIComponent(g.name)}`)}${tagQs}">
           <div class="top-line"><span class="name">${g.name}</span><span class="meta">${plural(g.plays, 'play')} · ${plural(g.artists, 'artist')}</span></div>
           <div class="bar"><i style="width:${(100 * g.plays / maxG).toFixed(1)}%"></i></div>
         </a>`)}</div>` : empty('No genre data yet', 'Genres appear as artists are enriched from MusicBrainz.')}
@@ -1272,8 +1294,8 @@ async function pageExplore(view, q) {
           <div class="facts" style="margin-top:16px">
             <div class="fact"><div class="k">Average release year</div><div class="v">${ins.average_year || '—'}</div></div>
             <div class="fact"><div class="k">Dated albums</div><div class="v">${fmt(ins.dated_albums)}</div></div>
-            ${ins.oldest_album ? html`<div class="fact"><div class="k">Oldest album</div><div class="v" style="font-size:14.5px"><a href="/album/${ins.oldest_album.id}">${ins.oldest_album.title}</a> <span class="faint small">${ins.oldest_album.year}</span></div></div>` : ''}
-            ${ins.newest_album ? html`<div class="fact"><div class="k">Newest album</div><div class="v" style="font-size:14.5px"><a href="/album/${ins.newest_album.id}">${ins.newest_album.title}</a> <span class="faint small">${ins.newest_album.year}</span></div></div>` : ''}
+            ${ins.oldest_album ? html`<div class="fact"><div class="k">Oldest album</div><div class="v" style="font-size:14.5px"><a href="${uHref(`/album/${ins.oldest_album.id}`)}">${ins.oldest_album.title}</a> <span class="faint small">${ins.oldest_album.year}</span></div></div>` : ''}
+            ${ins.newest_album ? html`<div class="fact"><div class="k">Newest album</div><div class="v" style="font-size:14.5px"><a href="${uHref(`/album/${ins.newest_album.id}`)}">${ins.newest_album.title}</a> <span class="faint small">${ins.newest_album.year}</span></div></div>` : ''}
           </div>` : empty('No release years yet', 'Album release dates are populated during enrichment.')}
       </section>
 
@@ -1297,8 +1319,8 @@ async function pageExplore(view, q) {
         <div class="milestones">${ms.items.map((m) => html`
           <div class="mrow">
             <div class="num">#${fmt(m.number)}</div>
-            <a href="${m.listen.album_id ? `/album/${m.listen.album_id}` : `/track/${m.listen.track_id}`}"><img src="${img.listen(m.listen)}" loading="lazy" alt=""></a>
-            <div style="min-width:0"><div class="t"><a href="/track/${m.listen.track_id}">${m.listen.track}</a></div><div class="a">${artistLinks(m.listen)}${m.listen.album ? html` · <a href="/album/${m.listen.album_id}">${m.listen.album}</a>` : ''}</div></div>
+            <a href="${uHref(m.listen.album_id ? `/album/${m.listen.album_id}` : `/track/${m.listen.track_id}`)}"><img src="${img.listen(m.listen)}" loading="lazy" alt=""></a>
+            <div style="min-width:0"><div class="t"><a href="${uHref(`/track/${m.listen.track_id}`)}">${m.listen.track}</a></div><div class="a">${artistLinks(m.listen)}${m.listen.album ? html` · <a href="${uHref(`/album/${m.listen.album_id}`)}">${m.listen.album}</a>` : ''}</div></div>
             <div class="dt">${fmtDate(m.listen.listened_at)}</div>
           </div>`)}</div>` : html`<div class="card">${empty('No milestones yet')}</div>`}
     </section>`.s;
@@ -1319,7 +1341,7 @@ async function pageTag(view, q, rawTag) {
   const rp = new URLSearchParams();
   rp.set('period', q.get('period') || 'all');
   for (const k of ['date', 'from', 'to']) if (q.get(k)) rp.set(k, q.get(k));
-  const d = await api(`/api/tags/${encodeURIComponent(tag)}?limit=36&` + rp);
+  const d = await dapi(`/api/tags/${encodeURIComponent(tag)}?limit=36&` + rp);
   const r = d.range;
   const pq = new URLSearchParams(q);
   if (!pq.get('period')) pq.set('period', r.period);
@@ -1327,7 +1349,7 @@ async function pageTag(view, q, rawTag) {
   view.innerHTML = html`
     <div class="page-head">
       <div>
-        <div class="faint small" style="margin-bottom:4px"><a href="/explore">← Explore</a></div>
+        <div class="faint small" style="margin-bottom:4px"><a href="${uHref('/explore')}">← Explore</a></div>
         <h1 class="page-title" style="text-transform:capitalize">${d.tag}</h1>
         <div class="page-sub">${r.label}</div>
       </div>
@@ -1355,13 +1377,13 @@ async function pageTag(view, q, rawTag) {
 
 async function pageLoved(view) {
   const limit = 50;
-  const first = await api(`/api/loved?limit=${limit}`);
+  const first = await dapi(`/api/loved?limit=${limit}`);
   const row = (t) => html`<div class="lrow">
-    <a href="/track/${t.id}"><img src="${t.album_id ? img.album(t.album_id) : img.artist(t.artist_id)}" loading="lazy" alt=""></a>
-    <div style="min-width:0"><div class="t"><a href="/track/${t.id}">${t.title}</a></div><div class="a">${artistLinks(t)}</div></div>
-    <div class="al">${t.album ? html`<a href="/album/${t.album_id}">${t.album}</a>` : ''}</div>
+    <a href="${uHref(`/track/${t.id}`)}"><img src="${t.album_id ? img.album(t.album_id) : img.artist(t.artist_id)}" loading="lazy" alt=""></a>
+    <div style="min-width:0"><div class="t"><a href="${uHref(`/track/${t.id}`)}">${t.title}</a></div><div class="a">${artistLinks(t)}</div></div>
+    <div class="al">${t.album ? html`<a href="${uHref(`/album/${t.album_id}`)}">${t.album}</a>` : ''}</div>
     <div class="time">${plural(t.plays, 'play')}<br>${fmtDate(t.loved_at)}</div>
-    <div class="acts">${ME.authenticated ? loveBtn(t.id, true) : html`<span class="love on icon-btn">${raw(icons.heart)}</span>`}</div>
+    <div class="acts">${canEdit() ? loveBtn(t.id, true) : html`<span class="love on icon-btn">${raw(icons.heart)}</span>`}</div>
   </div>`;
   view.innerHTML = html`<div class="page-head"><div><h1 class="page-title">Loved tracks</h1><div class="page-sub">${plural(first.total, 'track')}</div></div></div>
     <div id="loved">${first.tracks.length ? first.tracks.map(row) : empty('No loved tracks', 'Use the heart button next to a track.')}</div>
@@ -1369,7 +1391,7 @@ async function pageLoved(view) {
   let offset = limit;
   const more = $('#more', view);
   more && more.addEventListener('click', async () => {
-    const next = await api(`/api/loved?limit=${limit}&offset=${offset}`);
+    const next = await dapi(`/api/loved?limit=${limit}&offset=${offset}`);
     $('#loved', view).insertAdjacentHTML('beforeend', next.tracks.map((t) => row(t).s).join(''));
     offset += limit;
     if (offset >= first.total) more.remove();
@@ -1378,19 +1400,20 @@ async function pageLoved(view) {
 
 async function pageImport(view) {
   const [settings, jobs] = await Promise.all([api('/api/settings'), api('/api/imports')]);
+  const hasLfm = !!settings.lastfm_configured;
   view.innerHTML = html`
     <div class="page-head"><div><h1 class="page-title">Import</h1><div class="page-sub">Listens already in the diary are skipped, so running an import twice is harmless.</div></div></div>
     <div class="grid-3">
       <form class="card" id="f-lfm">
         <div class="src-head"><div class="src-logo lfm">fm</div><div><h3>Last.fm</h3><div class="faint small">Scrobbles and loved tracks</div></div></div>
-        ${settings.lastfm_key ? '' : html`<div class="notice" style="margin-bottom:14px">Needs a Last.fm API key, see <a href="/settings">Settings</a>.</div>`}
+        ${hasLfm ? '' : html`<div class="notice" style="margin-bottom:14px">Needs a Last.fm API key${settings.is_admin ? html`, see <a href="/settings">Settings</a>` : ' configured by an admin'}.</div>`}
         <label class="field">Last.fm username<input type="text" name="user" required value="${store.get('md-lfm-user', '')}"></label>
         <div class="row wrap" style="margin:14px 0">
           <label class="check"><input type="checkbox" name="listens" checked> Scrobbles</label>
           <label class="check"><input type="checkbox" name="loved" checked> Loved tracks</label>
           <label class="check"><input type="checkbox" name="incremental"> Only new</label>
         </div>
-        <button class="primary" ${settings.lastfm_key ? '' : raw('disabled')}>Start import</button>
+        <button class="primary" ${hasLfm ? '' : raw('disabled')}>Start import</button>
       </form>
       <form class="card" id="f-lb">
         <div class="src-head"><div class="src-logo lb">LB</div><div><h3>ListenBrainz</h3><div class="faint small">Listens and loved tracks</div></div></div>
@@ -1464,37 +1487,80 @@ async function pageImport(view) {
 }
 
 async function pageSettings(view) {
-  const [s, tokens, enr, rel] = await Promise.all([api('/api/settings'), api('/api/tokens'), api('/api/enrich'), api('/api/relay')]);
+  const reqs = [api('/api/settings'), api('/api/tokens'), api('/api/relay')];
+  if (ME?.is_admin) reqs.push(api('/api/enrich'), api('/api/users'));
+  const [s, tokens, rel, enr, usersRes] = await Promise.all(reqs);
   const origin = location.origin;
   let zones = [];
   try { zones = Intl.supportedValuesOf('timeZone'); } catch { }
-  const c = enr.counts;
+  const c = enr?.counts;
+  const pubURL = `${origin}/u/${encodeURIComponent(s.username || ME.username)}`;
+  const usersList = usersRes?.users || [];
+
   view.innerHTML = html`
     <div class="page-head"><div><h1 class="page-title">Settings</h1></div></div>
     <div class="grid-2">
       <form class="card" id="f-general" style="display:flex;flex-direction:column;gap:14px">
         <h3>General</h3>
-        <label class="field">Username <span class="hint">used in ListenBrainz API URLs</span><input type="text" name="username" value="${s.username || ME.username}"></label>
+        <label class="field">Username <span class="hint">used in profile &amp; ListenBrainz API URLs</span><input type="text" name="username" value="${s.username || ME.username}"></label>
         <label class="field">Time zone <span class="hint">for days, weeks and the listening clock</span><input type="text" name="timezone" list="tz" value="${s.timezone || ME.timezone}" placeholder="Europe/Berlin"></label>
         <datalist id="tz">${zones.map((z) => html`<option value="${z}">`)}</datalist>
-        <label class="field">Wikipedia language <span class="hint">for artist biographies (falls back to English)</span><input type="text" name="wiki_lang" value="${s.wiki_lang || 'en'}" maxlength="8"></label>
-        <label class="check"><input type="checkbox" name="public" ${s.public === '1' ? raw('checked') : ''}> Public: anyone can view stats without logging in</label>
+        <label class="check"><input type="checkbox" name="public" ${s.public === '1' ? raw('checked') : ''}> Public: anyone can view your diary without logging in</label>
+        ${s.public === '1' ? html`<div class="row wrap"><span class="faint small">Public link:</span><code>${pubURL}</code><button type="button" class="icon-btn" data-copy="${pubURL}" title="Copy">${raw(icons.copy)}</button></div>` : ''}
         <div><button class="primary">Save</button></div>
       </form>
       <form class="card" id="f-pw" style="display:flex;flex-direction:column;gap:14px">
         <h3>Password</h3>
-        <div class="muted small">${s.password_set ? 'A password protects the web interface and native API.' : 'No password set. The web interface is open to anyone who can reach it.'}</div>
+        <div class="muted small">${s.password_set ? 'A password protects your account on the web interface and native API.' : 'No password set. The web interface is open to anyone who can reach it.'}</div>
         ${s.password_set ? html`<label class="field">Current password<input type="password" name="current_password" autocomplete="current-password" required></label>` : ''}
         <label class="field">New password<input type="password" name="password" autocomplete="new-password" minlength="6"></label>
-        <div class="row"><button class="primary">${s.password_set ? 'Change password' : 'Set password'}</button>${s.password_set ? html`<button type="button" class="danger" id="pw-remove">Remove password</button>` : ''}</div>
+        <div class="row"><button class="primary">${s.password_set ? 'Change password' : 'Set password'}</button>${s.password_set && !s.multi_user ? html`<button type="button" class="danger" id="pw-remove">Remove password</button>` : ''}</div>
       </form>
     </div>
+    ${s.is_admin ? html`
+    <section class="section card" id="users">
+      <div class="row"><h3>Users</h3><span class="spacer"></span><span class="faint small">${plural(usersList.length, 'account')}</span></div>
+      <div style="overflow-x:auto;margin-top:12px">
+        <table class="jobs">
+          <thead><tr><th>User</th><th>Role</th><th>Scrobbles</th><th>Created</th><th></th></tr></thead>
+          <tbody>
+            ${usersList.map((u) => {
+              const isSelf = u.username.toLowerCase() === (s.username || ME.username).toLowerCase();
+              return html`<tr>
+                <td>
+                  <b>${u.username}</b>${isSelf ? html`<span class="badge">you</span>` : ''}${u.public ? html`<span class="badge pub">public</span>` : ''}
+                  ${u.public ? html`<div class="faint small"><a href="/u/${encodeURIComponent(u.username)}">/u/${u.username}</a></div>` : ''}
+                </td>
+                <td>${u.is_admin ? html`<span class="badge admin" style="margin-left:0">admin</span>` : html`<span class="faint">user</span>`}</td>
+                <td>${fmt(u.listens)}</td>
+                <td class="faint">${fmtDate(u.created_at)}</td>
+                <td>
+                  <div class="row" style="justify-content:flex-end;gap:6px">
+                    <button type="button" class="ghost small" data-user-pw="${u.id}" data-user-name="${u.username}">Reset password</button>
+                    ${!isSelf ? html`<button type="button" class="ghost small" data-user-admin="${u.id}" data-is-admin="${u.is_admin ? '1' : '0'}">${u.is_admin ? 'Remove admin' : 'Make admin'}</button>` : ''}
+                    ${!isSelf ? html`<button type="button" class="danger small" data-user-del="${u.id}" data-user-name="${u.username}">Delete</button>` : ''}
+                  </div>
+                </td>
+              </tr>`;
+            })}
+          </tbody>
+        </table>
+      </div>
+      ${!s.password_set ? html`<div class="notice" style="margin:14px 0 0">Set a password on your admin account above before adding more users.</div>` : ''}
+      <form class="user-add" id="f-add-user">
+        <label class="field">New username<input type="text" name="username" required placeholder="alice" autocomplete="off" ${!s.password_set ? raw('disabled') : ''}></label>
+        <label class="field">Password<input type="password" name="password" required minlength="6" autocomplete="new-password" ${!s.password_set ? raw('disabled') : ''}></label>
+        <label class="check" style="margin-bottom:8px"><input type="checkbox" name="is_admin" ${!s.password_set ? raw('disabled') : ''}> Admin</label>
+        <button class="primary" ${!s.password_set ? raw('disabled') : ''}>Add user</button>
+      </form>
+    </section>
     <div class="grid-2 section">
       <form class="card" id="f-meta" style="display:flex;flex-direction:column;gap:14px">
-        <h3>Metadata & artwork</h3>
-        <div class="muted small">Artist and album data comes from MusicBrainz, artwork from the Cover Art Archive, fanart.tv and Deezer, biographies from Wikipedia.</div>
-        <label class="field">fanart.tv API key <span class="hint">optional, for artist photos and backgrounds (<a href="https://fanart.tv/get-an-api-key/" target="_blank" rel="noopener">get one</a>)</span><input type="text" name="fanart_key" value="${s.fanart_key}" autocomplete="off"></label>
-        <label class="field">Last.fm API key <span class="hint">needed for Last.fm imports (<a href="https://www.last.fm/api/account/create" target="_blank" rel="noopener">create one</a>)</span><input type="text" name="lastfm_key" value="${s.lastfm_key}" autocomplete="off"></label>
+        <h3>Metadata &amp; artwork <span class="badge admin">server</span></h3>
+        <div class="muted small">Artist and album data comes from MusicBrainz, artwork from the Cover Art Archive, fanart.tv and Deezer, biographies from Wikipedia. Shared across all users.</div>
+        <label class="field">Wikipedia language <span class="hint">for artist biographies (falls back to English)</span><input type="text" name="wiki_lang" value="${s.wiki_lang || 'en'}" maxlength="8"></label>
+        <label class="field">fanart.tv API key <span class="hint">optional, for artist photos and backgrounds (<a href="https://fanart.tv/get-an-api-key/" target="_blank" rel="noopener">get one</a>)</span><input type="text" name="fanart_key" value="${s.fanart_key || ''}" autocomplete="off"></label>
+        <label class="field">Last.fm API key <span class="hint">needed for Last.fm imports (<a href="https://www.last.fm/api/account/create" target="_blank" rel="noopener">create one</a>)</span><input type="text" name="lastfm_key" value="${s.lastfm_key || ''}" autocomplete="off"></label>
         <label class="check"><input type="checkbox" name="enrich" ${s.enrich_disabled === '1' ? '' : raw('checked')}> Fetch metadata in the background</label>
         <div class="row"><button class="primary">Save</button></div>
       </form>
@@ -1506,7 +1572,7 @@ async function pageSettings(view) {
         </div>
         <div class="faint small" style="margin-top:14px">${enr.worker.current ? html`Working on <b>${enr.worker.current}</b>` : (enr.worker.enabled ? 'Idle' : 'Disabled')}${enr.worker.error ? html`<br>Last error: ${enr.worker.error}` : ''}</div>
       </div>
-    </div>
+    </div>` : ''}
     <section class="section card" id="scrobbling">
       <div class="row"><h3>Scrobbling (ListenBrainz API)</h3><span class="spacer"></span><button class="btn small" id="new-token">New token</button></div>
       <p class="muted">Works with any client that can submit to a custom ListenBrainz server (Navidrome, Jellyfin, Pano Scrobbler, Web Scrobbler, multi-scrobbler, mpdscribble). Use this URL and one of the tokens below.</p>
@@ -1528,7 +1594,7 @@ curl "${origin}/api/stats/top/artists?period=month&limit=10" -H "Authorization: 
     </section>
     <form class="section card" id="f-relay" style="display:flex;flex-direction:column;gap:14px">
       <h3>Relay to ListenBrainz</h3>
-      <div class="muted small">Forwards every scrobble and now-playing update this server receives to ListenBrainz (or another ListenBrainz compatible server). Imports are not relayed. Listens that cannot be delivered are kept and retried.</div>
+      <div class="muted small">Forwards every scrobble and now-playing update your account receives to ListenBrainz (or another ListenBrainz compatible server). Imports are not relayed. Listens that cannot be delivered are kept and retried.</div>
       <label class="check"><input type="checkbox" name="relay_enabled" ${s.relay_enabled === '1' ? raw('checked') : ''}> Relay scrobbles</label>
       <label class="field">User token <span class="hint">from <a href="https://listenbrainz.org/settings/" target="_blank" rel="noopener">your ListenBrainz settings</a></span><input type="password" name="relay_token" value="${s.relay_token}" autocomplete="off"></label>
       <label class="field">Server <span class="hint">leave empty for listenbrainz.org</span><input type="text" name="relay_url" value="${s.relay_url}" placeholder="https://api.listenbrainz.org" autocomplete="off"></label>
@@ -1536,7 +1602,7 @@ curl "${origin}/api/stats/top/artists?period=month&limit=10" -H "Authorization: 
       <div class="row wrap"><button class="primary">Save</button><button type="button" class="btn" id="relay-test">Test token</button>${rel.pending ? html`<button type="button" class="ghost" id="relay-retry">Retry now</button><button type="button" class="danger" id="relay-clear">Discard queue</button>` : ''}</div>
     </form>
     <section class="section card">
-      <h3>Export & backup</h3>
+      <h3>Export &amp; backup</h3>
       <p class="muted small" style="margin:6px 0 14px">Download your entire listening history (${plural(ME.listens, 'scrobble')}). JSONL files use ListenBrainz format and can be re-imported directly.</p>
       <div class="row wrap">
         <a class="btn" href="/api/export?format=jsonl">Download JSONL (ListenBrainz)</a>
@@ -1544,17 +1610,53 @@ curl "${origin}/api/stats/top/artists?period=month&limit=10" -H "Authorization: 
       </div>
     </section>`.s;
   const save = async (body) => {
-    try { await api('/api/settings', { method: 'PUT', body }); toast('Saved'); await refreshMe(); }
-    catch (err) { toast(err.message, true); }
+    try { await api('/api/settings', { method: 'PUT', body }); toast('Saved'); await refreshMe(); return true; }
+    catch (err) { toast(err.message, true); return false; }
   };
-  $('#f-general', view).addEventListener('submit', (e) => {
+  $('#f-general', view).addEventListener('submit', async (e) => {
     e.preventDefault(); const f = new FormData(e.target);
-    save({ username: f.get('username'), timezone: f.get('timezone'), wiki_lang: f.get('wiki_lang'), public: f.get('public') ? '1' : '0' });
+    if (await save({ username: f.get('username'), timezone: f.get('timezone'), public: f.get('public') ? '1' : '0' })) render();
   });
-  $('#f-meta', view).addEventListener('submit', (e) => {
+  const fMeta = $('#f-meta', view);
+  fMeta && fMeta.addEventListener('submit', (e) => {
     e.preventDefault(); const f = new FormData(e.target);
-    save({ fanart_key: f.get('fanart_key'), lastfm_key: f.get('lastfm_key'), enrich_disabled: f.get('enrich') ? '0' : '1' });
+    save({ wiki_lang: f.get('wiki_lang'), fanart_key: f.get('fanart_key'), lastfm_key: f.get('lastfm_key'), enrich_disabled: f.get('enrich') ? '0' : '1' });
   });
+  const fAddUser = $('#f-add-user', view);
+  fAddUser && fAddUser.addEventListener('submit', async (e) => {
+    e.preventDefault(); const f = new FormData(e.target);
+    try {
+      await api('/api/users', { method: 'POST', body: { username: f.get('username'), password: f.get('password'), is_admin: !!f.get('is_admin') } });
+      toast('User created');
+      await refreshMe();
+      render();
+    } catch (err) { toast(err.message, true); }
+  });
+  $$('[data-user-pw]', view).forEach((b) => b.addEventListener('click', async () => {
+    const pw = prompt(`New password for ${b.dataset.userName} (at least 6 characters):`);
+    if (!pw) return;
+    try {
+      await api(`/api/users/${b.dataset.userPw}`, { method: 'PUT', body: { password: pw } });
+      toast(`Password updated for ${b.dataset.userName}`);
+    } catch (err) { toast(err.message, true); }
+  }));
+  $$('[data-user-admin]', view).forEach((b) => b.addEventListener('click', async () => {
+    const next = b.dataset.isAdmin !== '1';
+    try {
+      await api(`/api/users/${b.dataset.userAdmin}`, { method: 'PUT', body: { is_admin: next } });
+      toast('Role updated');
+      render();
+    } catch (err) { toast(err.message, true); }
+  }));
+  $$('[data-user-del]', view).forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm(`Delete user "${b.dataset.userName}" and all of their listens? This cannot be undone.`)) return;
+    try {
+      await api(`/api/users/${b.dataset.userDel}`, { method: 'DELETE' });
+      toast(`Deleted ${b.dataset.userName}`);
+      await refreshMe();
+      render();
+    } catch (err) { toast(err.message, true); }
+  }));
   $('#f-relay', view).addEventListener('submit', async (e) => {
     e.preventDefault(); const f = new FormData(e.target);
     await save({ relay_enabled: f.get('relay_enabled') ? '1' : '0', relay_token: f.get('relay_token'), relay_url: f.get('relay_url') }); render();
@@ -1572,15 +1674,16 @@ curl "${origin}/api/stats/top/artists?period=month&limit=10" -H "Authorization: 
     e.preventDefault(); const f = new FormData(e.target);
     const body = { password: f.get('password') };
     if (s.password_set) body.current_password = f.get('current_password') || '';
-    await save(body); render();
+    if (await save(body)) render();
   });
   const rm = $('#pw-remove', view);
   rm && rm.addEventListener('click', async () => {
     const cur = new FormData($('#f-pw', view)).get('current_password') || '';
     if (!cur) { toast('Enter your current password first', true); return; }
-    if (confirm('Remove the password? The interface will be open to everyone.')) { await save({ current_password: cur, password: '' }); render(); }
+    if (confirm('Remove the password? The interface will be open to everyone.')) { if (await save({ current_password: cur, password: '' })) render(); }
   });
-  $('#retry', view).addEventListener('click', async () => { await api('/api/enrich/retry', { method: 'POST' }); toast('Queued'); });
+  const retryBtn = $('#retry', view);
+  retryBtn && retryBtn.addEventListener('click', async () => { await api('/api/enrich/retry', { method: 'POST' }); toast('Queued'); });
   $('#new-token', view).addEventListener('click', async () => {
     const name = prompt('Name for the new token (e.g. the client using it):', 'navidrome');
     if (!name) return;
@@ -1599,15 +1702,24 @@ curl "${origin}/api/stats/top/artists?period=month&limit=10" -H "Authorization: 
 
 async function pageLogin(view, q) {
   document.body.classList.add('no-auth');
+  const multi = !!(ME && ME.multi_user);
   view.innerHTML = html`<div class="login">
     <div class="brand-mark" style="margin:0 auto;width:54px;height:54px"><svg viewBox="0 0 32 32" style="width:54px;height:54px"><path d="M8 6h13a3 3 0 0 1 3 3v17a1 1 0 0 1-1 1H9a3 3 0 0 1-3-3V8a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M17 11v8.2a2.6 2.6 0 1 1-1.6-2.4V11h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
     <h1 class="page-title" style="margin-top:12px">musicdiary</h1>
-    <form class="card" id="login"><label class="field">Password<input type="password" name="password" autofocus autocomplete="current-password"></label><button class="primary">Log in</button></form>
+    <form class="card" id="login">
+      ${multi ? html`<label class="field">Username<input type="text" name="username" required autofocus autocomplete="username"></label>` : ''}
+      <label class="field">Password<input type="password" name="password" ${multi ? '' : raw('autofocus')} required autocomplete="current-password"></label>
+      <button class="primary">Log in</button>
+    </form>
   </div>`.s;
   $('#login', view).addEventListener('submit', async (e) => {
     e.preventDefault();
+    const f = new FormData(e.target);
     try {
-      await api('/api/login', { method: 'POST', body: { password: new FormData(e.target).get('password') } });
+      const body = { password: f.get('password') };
+      if (multi) body.username = f.get('username');
+      await api('/api/login', { method: 'POST', body });
+      VIEW_USER = null;
       await refreshMe();
       const next = q.get('next') || '/';
       navigate(next.startsWith('/') && !next.startsWith('//') ? next : '/', true);
@@ -1618,7 +1730,8 @@ async function pageLogin(view, q) {
 // ---------------------------------------------------------------- now playing
 let NP = null;
 async function pollNowPlaying() {
-  try { NP = (await api('/api/now-playing')).playing; } catch { NP = null; }
+  if (!ME || !ME.can_read) { NP = null; renderNowPlaying(); return; }
+  try { NP = (await dapi('/api/now-playing')).playing; } catch { NP = null; }
   renderNowPlaying();
 }
 function renderNowPlaying() {
@@ -1626,11 +1739,11 @@ function renderNowPlaying() {
   const slot = $('#np-slot');
   if (!NP) { side.innerHTML = ''; if (slot) slot.innerHTML = ''; return; }
   const pic = img.listen(NP);
-  side.innerHTML = html`<a class="side-np" href="/track/${NP.track_id}"><img src="${pic}" alt=""><div><div class="eq" style="color:var(--accent)"><i></i><i></i><i></i></div><div class="t">${NP.track}</div><div class="faint">${NP.artist}</div></div></a>`.s;
+  side.innerHTML = html`<a class="side-np" href="${uHref(`/track/${NP.track_id}`)}"><img src="${pic}" alt=""><div><div class="eq" style="color:var(--accent)"><i></i><i></i><i></i></div><div class="t">${NP.track}</div><div class="faint">${NP.artist}</div></div></a>`.s;
   if (slot) slot.innerHTML = html`<div class="np"><img src="${pic}" alt="">
     <div style="min-width:0;flex:1"><div class="live"><span class="eq"><i></i><i></i><i></i></span> Now playing${NP.client ? ` · ${NP.client}` : ''}</div>
-    <div class="title"><a href="/track/${NP.track_id}">${NP.track}</a></div><div class="muted">${artistLinks(NP)}${NP.album ? html` · <a href="/album/${NP.album_id}">${NP.album}</a>` : ''}</div></div>
-    ${ME.authenticated ? loveBtn(NP.track_id, NP.loved) : ''}</div>`.s;
+    <div class="title"><a href="${uHref(`/track/${NP.track_id}`)}">${NP.track}</a></div><div class="muted">${artistLinks(NP)}${NP.album ? html` · <a href="${uHref(`/album/${NP.album_id}`)}">${NP.album}</a>` : ''}</div></div>
+    ${canEdit() ? loveBtn(NP.track_id, NP.loved) : ''}</div>`.s;
 }
 
 // ---------------------------------------------------------------- search
@@ -1642,12 +1755,12 @@ function renderNowPlaying() {
     const qv = input.value.trim();
     if (!qv) { close(); return; }
     let r;
-    try { r = await api('/api/search?limit=6&q=' + encodeURIComponent(qv)); } catch { return; }
+    try { r = await dapi('/api/search?limit=6&q=' + encodeURIComponent(qv)); } catch { return; }
     if (input.value.trim() !== qv) return;
     const sec = (title, list, fn) => list.length ? `<h4>${title}</h4>` + list.map(fn).join('') : '';
-    box.innerHTML = (sec('Artists', r.artists, (a) => html`<a class="sr-item artist" href="/artist/${a.id}"><img src="${img.artist(a.id)}" alt=""><div><div>${a.name}</div><div class="meta">${plural(a.plays, 'play')}</div></div></a>`.s)
-      + sec('Albums', r.albums, (a) => html`<a class="sr-item" href="/album/${a.id}"><img src="${img.album(a.id)}" alt=""><div><div>${a.title}</div><div class="meta">${a.artist} · ${plural(a.plays, 'play')}</div></div></a>`.s)
-      + sec('Tracks', r.tracks, (t) => html`<a class="sr-item" href="/track/${t.id}"><img src="${t.album_id ? img.album(t.album_id) : img.artist(t.artist_id)}" alt=""><div><div>${t.title}</div><div class="meta">${t.artist} · ${plural(t.plays, 'play')}</div></div></a>`.s))
+    box.innerHTML = (sec('Artists', r.artists, (a) => html`<a class="sr-item artist" href="${uHref(`/artist/${a.id}`)}"><img src="${img.artist(a.id)}" alt=""><div><div>${a.name}</div><div class="meta">${plural(a.plays, 'play')}</div></div></a>`.s)
+      + sec('Albums', r.albums, (a) => html`<a class="sr-item" href="${uHref(`/album/${a.id}`)}"><img src="${img.album(a.id)}" alt=""><div><div>${a.title}</div><div class="meta">${a.artist} · ${plural(a.plays, 'play')}</div></div></a>`.s)
+      + sec('Tracks', r.tracks, (t) => html`<a class="sr-item" href="${uHref(`/track/${t.id}`)}"><img src="${t.album_id ? img.album(t.album_id) : img.artist(t.artist_id)}" alt=""><div><div>${t.title}</div><div class="meta">${t.artist} · ${plural(t.plays, 'play')}</div></div></a>`.s))
       || '<div class="empty">No matches</div>';
     items = $$('.sr-item', box); sel = -1;
     box.hidden = false;
@@ -1692,6 +1805,14 @@ const routes = [
   [/^\/login$/, '', (v, q) => pageLogin(v, q)],
 ];
 
+function updateNavLinks() {
+  const map = { overview: '/', listens: '/listens', charts: '/charts/artists', discoveries: '/discoveries', explore: '/explore', loved: '/loved' };
+  $$('.nav a[data-nav]').forEach((a) => {
+    const base = map[a.dataset.nav];
+    if (base) a.setAttribute('href', uHref(base));
+  });
+}
+
 function navigate(url, replace) {
   if (url === location.pathname + location.search && !replace) { render(); return; }
   history[replace ? 'replaceState' : 'pushState'](null, '', url);
@@ -1703,13 +1824,43 @@ async function render() {
   const seq = ++renderSeq;
   if (currentCleanup) { try { currentCleanup(); } catch { } currentCleanup = null; }
   document.body.classList.remove('menu-open');
-  const path = location.pathname.replace(/\/+$/, '') || '/';
+  const rawPath = location.pathname.replace(/\/+$/, '') || '/';
   const q = new URLSearchParams(location.search);
   const view = $('#view');
+
+  let path = rawPath;
+  const um = rawPath.match(/^\/u\/([^/]+)(\/.*)?$/);
+  if (um) {
+    try { VIEW_USER = decodeURIComponent(um[1]); } catch { VIEW_USER = um[1]; }
+    path = um[2] || '/';
+  } else {
+    VIEW_USER = null;
+  }
+
+  if (LAST_ME_USER !== VIEW_USER) {
+    await refreshMe();
+    if (seq !== renderSeq) return;
+    pollNowPlaying();
+  }
+  updateNavLinks();
+
   let route = routes.find(([re]) => re.test(path));
-  if (!route) { view.innerHTML = empty('Page not found', html`<a href="/">Back to overview</a>`).s; return; }
-  if (route[1] !== 'login' && path !== '/login' && ME && !ME.can_read) { navigate('/login?next=' + encodeURIComponent(path + location.search), true); return; }
-  if (route[3] && ME && !ME.authenticated) { navigate('/login?next=' + encodeURIComponent(path), true); return; }
+  if (!route || (VIEW_USER && (route[3] || path === '/login'))) {
+    view.innerHTML = empty('Page not found', html`<a href="${ME?.authenticated ? '/' : uHref('/')}">Back to overview</a>`).s;
+    return;
+  }
+  if (VIEW_USER && ME && !ME.can_read) {
+    view.innerHTML = empty('Diary not found', 'This user does not exist or their diary is private.').s;
+    return;
+  }
+  if (!VIEW_USER && path !== '/login' && ME && !ME.can_read) {
+    navigate('/login?next=' + encodeURIComponent(rawPath + location.search), true);
+    return;
+  }
+  if (route[3] && ME && !ME.authenticated) {
+    navigate('/login?next=' + encodeURIComponent(rawPath), true);
+    return;
+  }
   document.body.classList.toggle('no-auth', !ME?.authenticated);
   $$('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === route[1]));
   const m = path.match(route[0]);
@@ -1720,12 +1871,23 @@ async function render() {
     await route[2](target, q, m);
     if (seq !== renderSeq) return;
     clearTimeout(loader);
+    if (VIEW_USER && ME?.viewing) {
+      const own = ME.authenticated && ME.username && ME.username.toLowerCase() === ME.viewing.username.toLowerCase();
+      if (!own) {
+        target.insertAdjacentHTML('afterbegin', html`<div class="profile-bar">
+          <span>Viewing <b>${ME.viewing.username}</b>'s diary <span class="faint small">· ${plural(ME.viewing.listens, 'scrobble')}</span></span>
+          <span class="spacer"></span>
+          ${ME.authenticated ? html`<a class="btn small" href="/">Back to my diary</a>` : ''}
+        </div>`.s);
+      }
+    }
     view.replaceChildren(target);
     hydrateCharts(target);
     renderNowPlaying();
     if (target._afterAttach) target._afterAttach();
     const titleEl = $('.page-title, h1', target);
-    document.title = (titleEl ? titleEl.textContent.trim() + ' · ' : '') + 'musicdiary';
+    const suffix = VIEW_USER && ME?.viewing ? `${ME.viewing.username} · musicdiary` : 'musicdiary';
+    document.title = (titleEl ? titleEl.textContent.trim() + ' · ' : '') + suffix;
     if (location.hash) { const el = document.getElementById(location.hash.slice(1)); el && el.scrollIntoView(); }
   } catch (err) {
     clearTimeout(loader);
@@ -1758,21 +1920,26 @@ $('#theme-toggle').addEventListener('click', () => {
 });
 
 async function refreshMe() {
-  ME = await api('/api/me');
+  LAST_ME_USER = VIEW_USER;
+  ME = await api(VIEW_USER ? '/api/me?user=' + encodeURIComponent(VIEW_USER) : '/api/me');
   document.body.classList.toggle('no-auth', !ME.authenticated);
   const tr = $('#top-right');
-  tr.innerHTML = ME.password_set
-    ? (ME.authenticated ? html`<button class="ghost small" id="logout">Log out</button>`.s : html`<a class="btn small" href="/login">Log in</a>`.s)
-    : '';
+  const showAuth = ME.password_set || ME.multi_user;
+  if (ME.authenticated) {
+    tr.innerHTML = html`${ME.multi_user ? html`<a class="user-pill" href="/" title="Your diary">${ME.username}</a>` : ''}${showAuth ? html`<button class="ghost small" id="logout">Log out</button>` : ''}`.s;
+  } else {
+    tr.innerHTML = showAuth ? html`<a class="btn small" href="/login">Log in</a>`.s : '';
+  }
   const lo = $('#logout');
-  lo && lo.addEventListener('click', async () => { await api('/api/logout', { method: 'POST' }); await refreshMe(); navigate(ME.can_read ? '/' : '/login'); });
+  lo && lo.addEventListener('click', async () => {
+    await api('/api/logout', { method: 'POST' });
+    VIEW_USER = null;
+    await refreshMe();
+    navigate(ME.can_read ? '/' : '/login');
+  });
 }
 
 (async function boot() {
-  await refreshMe();
   await render();
-  if (ME.can_read) {
-    pollNowPlaying();
-    setInterval(() => { if (!document.hidden && ME.can_read) pollNowPlaying(); }, 30000);
-  }
+  setInterval(() => { if (!document.hidden && ME?.can_read) pollNowPlaying(); }, 30000);
 })();

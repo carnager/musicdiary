@@ -65,32 +65,32 @@ func TestRelay(t *testing.T) {
 	defer srv.Close()
 
 	r := New(st)
-	r.Enqueue(ctx, []Listen{listen("One Way", 1)})
-	if n := st.RelayPending(ctx); n != 0 {
+	r.Enqueue(ctx, 1, []Listen{listen("One Way", 1)})
+	if n := st.RelayPending(ctx, 1); n != 0 {
 		t.Fatalf("queued %d listens while disabled", n)
 	}
 
-	st.SetSetting(KeyEnabled, "1")
-	st.SetSetting(KeyToken, "secret")
-	st.SetSetting(KeyURL, srv.URL+"/1/")
+	en := true
+	tok, u := "secret", srv.URL+"/1/"
+	st.SetUserRelay(1, &en, &u, &tok)
 
 	// target down: listens stay queued and are postponed
 	fake.down = true
-	r.Enqueue(ctx, []Listen{listen("One Way", 1)})
-	if r.flush(ctx) || st.RelayPending(ctx) != 1 {
+	r.Enqueue(ctx, 1, []Listen{listen("One Way", 1)})
+	if r.flushUser(ctx, 1) || st.RelayPending(ctx, 1) != 1 {
 		t.Fatal("listen not kept on failure")
 	}
-	if due, _ := st.DueRelay(ctx, 10); len(due) != 0 {
+	if due, _ := st.DueRelay(ctx, 1, 10); len(due) != 0 {
 		t.Fatal("failed listen not postponed")
 	}
 
 	// back up: a batch with one bad listen delivers the good ones
 	fake.down = false
-	r.Retry(ctx)
-	r.Enqueue(ctx, []Listen{listen("bad", 2), listen("Beautiful Day", 3)})
-	for r.flush(ctx) {
+	r.Retry(ctx, 1)
+	r.Enqueue(ctx, 1, []Listen{listen("bad", 2), listen("Beautiful Day", 3)})
+	for r.flushUser(ctx, 1) {
 	}
-	if n := st.RelayPending(ctx); n != 0 {
+	if n := st.RelayPending(ctx, 1); n != 0 {
 		t.Fatalf("%d listens left in queue", n)
 	}
 	if len(fake.received) != 2 {

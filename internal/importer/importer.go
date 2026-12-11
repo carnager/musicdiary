@@ -69,6 +69,7 @@ func NewManager(st *store.Store, onData func()) *Manager {
 type job struct {
 	m                        *Manager
 	id                       int64
+	userID                   int64
 	ctx                      context.Context
 	buf                      []store.ListenInput
 	imported, skipped, loved int64
@@ -94,7 +95,7 @@ func (j *job) flush() error {
 	if len(j.buf) == 0 {
 		return nil
 	}
-	n, err := j.m.st.AddListens(j.ctx, j.buf)
+	n, err := j.m.st.AddListens(j.ctx, j.userID, j.buf)
 	if err != nil {
 		return err
 	}
@@ -122,14 +123,14 @@ func (j *job) love(in store.ListenInput, at int64) {
 	if at == 0 {
 		at = time.Now().Unix()
 	}
-	if ok, err := j.m.st.LoveByName(j.ctx, in, at); err == nil && ok {
+	if ok, err := j.m.st.LoveByName(j.ctx, j.userID, in, at); err == nil && ok {
 		j.loved++
 	}
 }
 
-func (m *Manager) start(kind string, params any, run func(j *job) error) (int64, error) {
+func (m *Manager) start(userID int64, kind string, params any, run func(j *job) error) (int64, error) {
 	p, _ := json.Marshal(params)
-	id, err := m.st.CreateJob(kind, string(p))
+	id, err := m.st.CreateJob(userID, kind, string(p))
 	if err != nil {
 		return 0, err
 	}
@@ -144,7 +145,7 @@ func (m *Manager) start(kind string, params any, run func(j *job) error) (int64,
 			m.mu.Unlock()
 			cancel()
 		}()
-		j := &job{m: m, id: id, ctx: ctx}
+		j := &job{m: m, id: id, userID: userID, ctx: ctx}
 		err := run(j)
 		if err == nil {
 			err = j.flush()
@@ -171,7 +172,11 @@ func (m *Manager) start(kind string, params any, run func(j *job) error) (int64,
 	return id, nil
 }
 
-func (m *Manager) Cancel(id int64) bool {
+func (m *Manager) Cancel(userID, id int64) bool {
+	owner, ok := m.st.JobOwner(id)
+	if !ok || owner != userID {
+		return false
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if c, ok := m.cancel[id]; ok {
@@ -252,9 +257,9 @@ func (m *Manager) getJSON(ctx context.Context, u string, header http.Header, v a
 	return lastErr
 }
 
-// StartFile imports an uploaded export file. The file is removed afterwards.
-func (m *Manager) StartFile(path, name string) (int64, error) {
-	return m.start("file", map[string]string{"file": name}, func(j *job) error {
+// StartFile imports an uploaded export file for userID. The file is removed afterwards.
+func (m *Manager) StartFile(userID int64, path, name string) (int64, error) {
+	return m.start(userID, "file", map[string]string{"file": name}, func(j *job) error {
 		defer os.Remove(path)
 		return importFile(j, path)
 	})

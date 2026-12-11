@@ -328,7 +328,7 @@ func importScrobblerLog(j *job, r io.Reader) error {
 		if !utc {
 			// timestamps are local time expressed as unix seconds
 			t := time.Unix(ts, 0).UTC()
-			ts = time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, j.m.st.Location()).Unix()
+			ts = time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, j.m.st.UserLocation(j.userID)).Unix()
 		}
 		dur, _ := strconv.ParseInt(f[4], 10, 64)
 		in := store.ListenInput{ListenedAt: ts, Artist: f[0], Album: f[1], Track: f[2], DurationMs: dur * 1000, Source: "scrobbler.log", Client: "scrobbler.log"}

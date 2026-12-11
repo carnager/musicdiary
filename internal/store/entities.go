@@ -62,10 +62,12 @@ func rawJSON(s sql.NullString) json.RawMessage {
 	return json.RawMessage(s.String)
 }
 
-func (s *Store) Artist(ctx context.Context, id int64) (*Artist, error) {
+func (s *Store) Artist(ctx context.Context, userID, id int64) (*Artist, error) {
 	var a Artist
 	var info sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT id,name,mbid,plays,first_listen,last_listen,image IS NOT NULL,info FROM artists WHERE id=?`, id).
+	err := s.db.QueryRowContext(ctx, `SELECT a.id, a.name, a.mbid, coalesce(ua.plays, 0), ua.first_listen, ua.last_listen, a.image IS NOT NULL, a.info
+		FROM artists a LEFT JOIN user_artists ua ON ua.artist_id=a.id AND ua.user_id=?
+		WHERE a.id=?`, userID, id).
 		Scan(&a.ID, &a.Name, &a.MBID, &a.Plays, &a.FirstListen, &a.LastListen, &a.HasImage, &info)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -74,11 +76,13 @@ func (s *Store) Artist(ctx context.Context, id int64) (*Artist, error) {
 	return &a, err
 }
 
-func (s *Store) Album(ctx context.Context, id int64) (*Album, error) {
+func (s *Store) Album(ctx context.Context, userID, id int64) (*Album, error) {
 	var a Album
 	var info sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT al.id,al.title,ar.id,ar.name,al.mbid,al.rg_mbid,al.plays,al.first_listen,al.last_listen,al.image IS NOT NULL,al.info
-		FROM albums al JOIN artists ar ON ar.id=al.artist_id WHERE al.id=?`, id).
+	err := s.db.QueryRowContext(ctx, `SELECT al.id, al.title, ar.id, ar.name, al.mbid, al.rg_mbid, coalesce(ua.plays, 0), ua.first_listen, ua.last_listen, al.image IS NOT NULL, al.info
+		FROM albums al JOIN artists ar ON ar.id=al.artist_id
+		LEFT JOIN user_albums ua ON ua.album_id=al.id AND ua.user_id=?
+		WHERE al.id=?`, userID, id).
 		Scan(&a.ID, &a.Title, &a.ArtistID, &a.Artist, &a.MBID, &a.RGMBID, &a.Plays, &a.FirstListen, &a.LastListen, &a.HasImage, &info)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -87,9 +91,10 @@ func (s *Store) Album(ctx context.Context, id int64) (*Album, error) {
 	return &a, err
 }
 
-const trackCols = `t.id,t.title,a.id,t.credit,
-	coalesce((SELECT album_id FROM listens WHERE track_id=t.id AND album_id IS NOT NULL GROUP BY album_id ORDER BY count(*) DESC LIMIT 1),0),
-	t.mbid,t.msid,t.duration_ms,t.plays,t.first_listen,t.last_listen,t.loved_at`
+// userTrackCols selects track columns scoped to ?1 (user_id).
+const userTrackCols = `t.id, t.title, a.id, t.credit,
+	coalesce((SELECT album_id FROM listens WHERE user_id=?1 AND track_id=t.id AND album_id IS NOT NULL GROUP BY album_id ORDER BY count(*) DESC LIMIT 1), 0),
+	t.mbid, t.msid, t.duration_ms, coalesce(ut.plays, 0), ut.first_listen, ut.last_listen, ut.loved_at`
 
 func (s *Store) scanTracks(ctx context.Context, q string, args ...any) ([]Track, error) {
 	rows, err := s.db.QueryContext(ctx, q, args...)
@@ -124,8 +129,11 @@ func (s *Store) scanTracks(ctx context.Context, q string, args ...any) ([]Track,
 	return out, nil
 }
 
-func (s *Store) Track(ctx context.Context, id int64) (*Track, error) {
-	ts, err := s.scanTracks(ctx, `SELECT `+trackCols+` FROM tracks t JOIN artists a ON a.id=t.artist_id WHERE t.id=?`, id)
+func (s *Store) Track(ctx context.Context, userID, id int64) (*Track, error) {
+	ts, err := s.scanTracks(ctx, `SELECT `+userTrackCols+`
+		FROM tracks t JOIN artists a ON a.id=t.artist_id
+		LEFT JOIN user_tracks ut ON ut.track_id=t.id AND ut.user_id=?1
+		WHERE t.id=?2`, userID, id)
 	if err != nil {
 		return nil, err
 	}
@@ -162,10 +170,11 @@ func (s *Store) TrackByRef(ctx context.Context, mbid, msid string) (int64, error
 	return 0, ErrNotFound
 }
 
-// ArtistAlbums lists the albums of an artist ordered by plays.
-func (s *Store) ArtistAlbums(ctx context.Context, artistID int64) ([]Album, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT al.id,al.title,ar.id,ar.name,al.mbid,al.rg_mbid,al.plays,al.first_listen,al.last_listen,al.image IS NOT NULL
-		FROM albums al JOIN artists ar ON ar.id=al.artist_id WHERE al.artist_id=? AND al.plays>0 ORDER BY al.plays DESC`, artistID)
+// ArtistAlbums lists the albums of an artist ordered by plays for userID.
+func (s *Store) ArtistAlbums(ctx context.Context, userID, artistID int64) ([]Album, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT al.id, al.title, ar.id, ar.name, al.mbid, al.rg_mbid, ua.plays, ua.first_listen, ua.last_listen, al.image IS NOT NULL
+		FROM user_albums ua JOIN albums al ON al.id=ua.album_id JOIN artists ar ON ar.id=al.artist_id
+		WHERE ua.user_id=? AND al.artist_id=? AND ua.plays>0 ORDER BY ua.plays DESC`, userID, artistID)
 	if err != nil {
 		return nil, err
 	}
@@ -181,9 +190,10 @@ func (s *Store) ArtistAlbums(ctx context.Context, artistID int64) ([]Album, erro
 	return out, rows.Err()
 }
 
-func (s *Store) ArtistTracks(ctx context.Context, artistID int64, limit, offset int) ([]Track, int64, error) {
+func (s *Store) ArtistTracks(ctx context.Context, userID, artistID int64, limit, offset int) ([]Track, int64, error) {
 	var total int64
-	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM tracks t WHERE t.id IN (SELECT track_id FROM track_artists WHERE artist_id=?) AND t.plays>0`, artistID).Scan(&total); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM user_tracks ut
+		WHERE ut.user_id=? AND ut.track_id IN (SELECT track_id FROM track_artists WHERE artist_id=?) AND ut.plays>0`, userID, artistID).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	if limit <= 0 || limit > 500 {
@@ -192,34 +202,42 @@ func (s *Store) ArtistTracks(ctx context.Context, artistID int64, limit, offset 
 	if offset < 0 {
 		offset = 0
 	}
-	ts, err := s.scanTracks(ctx, `SELECT `+trackCols+` FROM tracks t JOIN artists a ON a.id=t.artist_id WHERE t.id IN (SELECT track_id FROM track_artists WHERE artist_id=?) AND t.plays>0 ORDER BY t.plays DESC, t.title LIMIT ? OFFSET ?`, artistID, limit, offset)
+	ts, err := s.scanTracks(ctx, `SELECT `+userTrackCols+`
+		FROM user_tracks ut JOIN tracks t ON t.id=ut.track_id JOIN artists a ON a.id=t.artist_id
+		WHERE ut.user_id=?1 AND t.id IN (SELECT track_id FROM track_artists WHERE artist_id=?2) AND ut.plays>0
+		ORDER BY ut.plays DESC, t.title LIMIT ?3 OFFSET ?4`, userID, artistID, limit, offset)
 	return ts, total, err
 }
 
-func (s *Store) AlbumTracks(ctx context.Context, albumID int64) ([]Track, error) {
-	return s.scanTracks(ctx, `SELECT `+trackCols+` FROM tracks t JOIN artists a ON a.id=t.artist_id
-		WHERE t.id IN (SELECT DISTINCT track_id FROM listens WHERE album_id=?) ORDER BY t.plays DESC`, albumID)
+func (s *Store) AlbumTracks(ctx context.Context, userID, albumID int64) ([]Track, error) {
+	return s.scanTracks(ctx, `SELECT `+userTrackCols+`
+		FROM user_tracks ut JOIN tracks t ON t.id=ut.track_id JOIN artists a ON a.id=t.artist_id
+		WHERE ut.user_id=?1 AND t.id IN (SELECT DISTINCT track_id FROM listens WHERE user_id=?1 AND album_id=?2)
+		ORDER BY ut.plays DESC`, userID, albumID)
 }
 
 // --- loved tracks ---------------------------------------------------------
 
-func (s *Store) SetLoved(ctx context.Context, trackID int64, loved bool, at int64) error {
+func (s *Store) SetLoved(ctx context.Context, userID, trackID int64, loved bool, at int64) error {
 	if at == 0 {
 		at = time.Now().Unix()
 	}
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		var err error
 		if loved {
-			_, err = tx.Exec(`UPDATE tracks SET loved_at=coalesce(loved_at,?) WHERE id=?`, at, trackID)
-		} else {
-			_, err = tx.Exec(`UPDATE tracks SET loved_at=NULL WHERE id=?`, trackID)
+			_, err := tx.Exec(`INSERT INTO user_tracks(user_id, track_id, loved_at) VALUES(?,?,?)
+				ON CONFLICT(user_id, track_id) DO UPDATE SET loved_at = coalesce(loved_at, excluded.loved_at)`, userID, trackID, at)
+			return err
 		}
+		if _, err := tx.Exec(`UPDATE user_tracks SET loved_at=NULL WHERE user_id=? AND track_id=?`, userID, trackID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`DELETE FROM user_tracks WHERE user_id=? AND track_id=? AND plays<=0 AND loved_at IS NULL`, userID, trackID)
 		return err
 	})
 }
 
-// LoveByName loves (creating if needed) a track identified by names.
-func (s *Store) LoveByName(ctx context.Context, in ListenInput, at int64) (bool, error) {
+// LoveByName loves (creating if needed) a track identified by names for userID.
+func (s *Store) LoveByName(ctx context.Context, userID int64, in ListenInput, at int64) (bool, error) {
 	if err := in.Clean(); err != nil {
 		return false, err
 	}
@@ -236,22 +254,28 @@ func (s *Store) LoveByName(ctx context.Context, in ListenInput, at int64) (bool,
 				return err
 			}
 		}
-		res, err := tx.Exec(`UPDATE tracks SET loved_at=? WHERE id=? AND loved_at IS NULL`, at, trackID)
+		var prev sql.NullInt64
+		tx.QueryRow(`SELECT loved_at FROM user_tracks WHERE user_id=? AND track_id=?`, userID, trackID).Scan(&prev)
+		if prev.Valid {
+			return nil
+		}
+		_, err = tx.Exec(`INSERT INTO user_tracks(user_id, track_id, loved_at) VALUES(?,?,?)
+			ON CONFLICT(user_id, track_id) DO UPDATE SET loved_at = coalesce(loved_at, excluded.loved_at)`, userID, trackID, at)
 		if err != nil {
 			return err
 		}
-		n, _ := res.RowsAffected()
-		changed = n > 0
+		changed = true
 		return nil
 	})
 	return changed, err
 }
 
-func (s *Store) Loved(ctx context.Context, limit, offset int) ([]Track, int64, error) {
+func (s *Store) Loved(ctx context.Context, userID int64, limit, offset int) ([]Track, int64, error) {
 	var total int64
-	s.db.QueryRowContext(ctx, `SELECT count(*) FROM tracks WHERE loved_at IS NOT NULL`).Scan(&total)
-	ts, err := s.scanTracks(ctx, `SELECT `+trackCols+` FROM tracks t JOIN artists a ON a.id=t.artist_id
-		WHERE t.loved_at IS NOT NULL ORDER BY t.loved_at DESC LIMIT ? OFFSET ?`, limit, offset)
+	s.db.QueryRowContext(ctx, `SELECT count(*) FROM user_tracks WHERE user_id=? AND loved_at IS NOT NULL`, userID).Scan(&total)
+	ts, err := s.scanTracks(ctx, `SELECT `+userTrackCols+`
+		FROM user_tracks ut JOIN tracks t ON t.id=ut.track_id JOIN artists a ON a.id=t.artist_id
+		WHERE ut.user_id=?1 AND ut.loved_at IS NOT NULL ORDER BY ut.loved_at DESC LIMIT ?2 OFFSET ?3`, userID, limit, offset)
 	return ts, total, err
 }
 
@@ -268,11 +292,12 @@ func likeEscape(s string) string {
 	return "%" + r.Replace(Key(s)) + "%"
 }
 
-func (s *Store) Search(ctx context.Context, q string, limit int) (*SearchResult, error) {
+func (s *Store) Search(ctx context.Context, userID int64, q string, limit int) (*SearchResult, error) {
 	res := &SearchResult{Artists: []Artist{}, Albums: []Album{}}
 	pat := likeEscape(q)
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,mbid,plays,first_listen,last_listen,image IS NOT NULL FROM artists
-		WHERE name_key LIKE ? ESCAPE '\' AND plays>0 ORDER BY plays DESC LIMIT ?`, pat, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.name, a.mbid, ua.plays, ua.first_listen, ua.last_listen, a.image IS NOT NULL
+		FROM user_artists ua JOIN artists a ON a.id=ua.artist_id
+		WHERE ua.user_id=? AND a.name_key LIKE ? ESCAPE '\' AND ua.plays>0 ORDER BY ua.plays DESC LIMIT ?`, userID, pat, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -282,8 +307,9 @@ func (s *Store) Search(ctx context.Context, q string, limit int) (*SearchResult,
 		res.Artists = append(res.Artists, a)
 	}
 	rows.Close()
-	rows, err = s.db.QueryContext(ctx, `SELECT al.id,al.title,ar.id,ar.name,al.plays,al.image IS NOT NULL FROM albums al JOIN artists ar ON ar.id=al.artist_id
-		WHERE al.title_key LIKE ? ESCAPE '\' AND al.plays>0 ORDER BY al.plays DESC LIMIT ?`, pat, limit)
+	rows, err = s.db.QueryContext(ctx, `SELECT al.id, al.title, ar.id, ar.name, ua.plays, al.image IS NOT NULL
+		FROM user_albums ua JOIN albums al ON al.id=ua.album_id JOIN artists ar ON ar.id=al.artist_id
+		WHERE ua.user_id=? AND al.title_key LIKE ? ESCAPE '\' AND ua.plays>0 ORDER BY ua.plays DESC LIMIT ?`, userID, pat, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -293,8 +319,9 @@ func (s *Store) Search(ctx context.Context, q string, limit int) (*SearchResult,
 		res.Albums = append(res.Albums, a)
 	}
 	rows.Close()
-	res.Tracks, err = s.scanTracks(ctx, `SELECT `+trackCols+` FROM tracks t JOIN artists a ON a.id=t.artist_id
-		WHERE t.title_key LIKE ? ESCAPE '\' AND t.plays>0 ORDER BY t.plays DESC LIMIT ?`, pat, limit)
+	res.Tracks, err = s.scanTracks(ctx, `SELECT `+userTrackCols+`
+		FROM user_tracks ut JOIN tracks t ON t.id=ut.track_id JOIN artists a ON a.id=t.artist_id
+		WHERE ut.user_id=?1 AND t.title_key LIKE ?2 ESCAPE '\' AND ut.plays>0 ORDER BY ut.plays DESC LIMIT ?3`, userID, pat, limit)
 	return res, err
 }
 
@@ -326,17 +353,17 @@ func RandomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-func (s *Store) CreateToken(name string) (string, error) {
+func (s *Store) CreateToken(userID int64, name string) (string, error) {
 	tok := RandomHex(18)
 	err := s.Write(context.Background(), func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO tokens(token,name,created_at) VALUES(?,?,?)`, tok, name, time.Now().Unix())
+		_, err := tx.Exec(`INSERT INTO tokens(token,user_id,name,created_at) VALUES(?,?,?,?)`, tok, userID, name, time.Now().Unix())
 		return err
 	})
 	return tok, err
 }
 
-func (s *Store) Tokens() ([]Token, error) {
-	rows, err := s.db.Query(`SELECT token,name,created_at,last_used FROM tokens ORDER BY created_at`)
+func (s *Store) Tokens(userID int64) ([]Token, error) {
+	rows, err := s.db.Query(`SELECT token,name,created_at,last_used FROM tokens WHERE user_id=? ORDER BY created_at`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -350,21 +377,23 @@ func (s *Store) Tokens() ([]Token, error) {
 	return out, nil
 }
 
-func (s *Store) DeleteToken(tok string) error {
+func (s *Store) DeleteToken(userID int64, tok string) error {
 	return s.Write(context.Background(), func(tx *sql.Tx) error {
-		_, err := tx.Exec(`DELETE FROM tokens WHERE token=?`, tok)
+		_, err := tx.Exec(`DELETE FROM tokens WHERE token=? AND user_id=?`, tok, userID)
 		return err
 	})
 }
 
-// ValidToken checks a token and records its usage (at most once a minute).
-func (s *Store) ValidToken(tok string) bool {
+// ValidToken checks a token, records its usage (at most once a minute), and
+// returns the owning user's ID.
+func (s *Store) ValidToken(tok string) (int64, bool) {
 	if tok == "" {
-		return false
+		return 0, false
 	}
+	var userID int64
 	var last sql.NullInt64
-	if err := s.db.QueryRow(`SELECT last_used FROM tokens WHERE token=?`, tok).Scan(&last); err != nil {
-		return false
+	if err := s.db.QueryRow(`SELECT user_id, last_used FROM tokens WHERE token=?`, tok).Scan(&userID, &last); err != nil {
+		return 0, false
 	}
 	now := time.Now().Unix()
 	if !last.Valid || now-last.Int64 > 60 {
@@ -373,31 +402,35 @@ func (s *Store) ValidToken(tok string) bool {
 			return err
 		})
 	}
-	return true
+	return userID, true
 }
 
 // --- sessions -------------------------------------------------------------
 
-// CreateSession stores a hashed session token and prunes expired sessions.
-func (s *Store) CreateSession(idHash string, expiresAt int64) error {
+// CreateSession stores a hashed session token for userID and prunes expired sessions.
+func (s *Store) CreateSession(userID int64, idHash string, expiresAt int64) error {
 	now := time.Now().Unix()
 	return s.Write(context.Background(), func(tx *sql.Tx) error {
 		tx.Exec(`DELETE FROM sessions WHERE expires_at <= ?`, now)
-		_, err := tx.Exec(`INSERT INTO sessions(id, expires_at) VALUES(?, ?)`, idHash, expiresAt)
+		_, err := tx.Exec(`INSERT INTO sessions(id, user_id, expires_at) VALUES(?, ?, ?)`, idHash, userID, expiresAt)
 		return err
 	})
 }
 
-// ValidSession reports whether a hashed session token exists and is unexpired.
-func (s *Store) ValidSession(idHash string) bool {
+// ValidSession reports whether a hashed session token exists and is unexpired,
+// returning the owning user's ID.
+func (s *Store) ValidSession(idHash string) (int64, bool) {
 	if idHash == "" {
-		return false
+		return 0, false
 	}
-	var exp int64
-	if err := s.db.QueryRow(`SELECT expires_at FROM sessions WHERE id=?`, idHash).Scan(&exp); err != nil {
-		return false
+	var userID, exp int64
+	if err := s.db.QueryRow(`SELECT user_id, expires_at FROM sessions WHERE id=?`, idHash).Scan(&userID, &exp); err != nil {
+		return 0, false
 	}
-	return exp > time.Now().Unix()
+	if exp <= time.Now().Unix() {
+		return 0, false
+	}
+	return userID, true
 }
 
 // DeleteSession removes one session by its hashed token.
@@ -411,10 +444,10 @@ func (s *Store) DeleteSession(idHash string) error {
 	})
 }
 
-// ClearSessions invalidates all active web sessions.
-func (s *Store) ClearSessions() error {
+// ClearUserSessions invalidates all active web sessions for userID.
+func (s *Store) ClearUserSessions(userID int64) error {
 	return s.Write(context.Background(), func(tx *sql.Tx) error {
-		_, err := tx.Exec(`DELETE FROM sessions`)
+		_, err := tx.Exec(`DELETE FROM sessions WHERE user_id=?`, userID)
 		return err
 	})
 }
@@ -434,12 +467,20 @@ type ImportJob struct {
 	FinishedAt *int64 `json:"finished_at,omitempty"`
 }
 
-func (s *Store) CreateJob(kind, params string) (int64, error) {
+func (s *Store) CreateJob(userID int64, kind, params string) (int64, error) {
 	var id int64
 	err := s.Write(context.Background(), func(tx *sql.Tx) error {
-		return tx.QueryRow(`INSERT INTO import_jobs(kind,params,status,started_at) VALUES(?,?,'running',?) RETURNING id`, kind, params, time.Now().Unix()).Scan(&id)
+		return tx.QueryRow(`INSERT INTO import_jobs(user_id,kind,params,status,started_at) VALUES(?,?,?,'running',?) RETURNING id`, userID, kind, params, time.Now().Unix()).Scan(&id)
 	})
 	return id, err
+}
+
+func (s *Store) JobOwner(id int64) (int64, bool) {
+	var uid int64
+	if err := s.db.QueryRow(`SELECT user_id FROM import_jobs WHERE id=?`, id).Scan(&uid); err != nil {
+		return 0, false
+	}
+	return uid, true
 }
 
 func (s *Store) UpdateJob(id int64, imported, skipped, loved int64, msg string) {
@@ -456,8 +497,8 @@ func (s *Store) FinishJob(id int64, status, msg string) {
 	})
 }
 
-func (s *Store) Jobs(limit int) ([]ImportJob, error) {
-	rows, err := s.db.Query(`SELECT id,kind,coalesce(params,''),status,imported,skipped,loved,coalesce(message,''),started_at,finished_at FROM import_jobs ORDER BY id DESC LIMIT ?`, limit)
+func (s *Store) Jobs(userID int64, limit int) ([]ImportJob, error) {
+	rows, err := s.db.Query(`SELECT id,kind,coalesce(params,''),status,imported,skipped,loved,coalesce(message,''),started_at,finished_at FROM import_jobs WHERE user_id=? ORDER BY id DESC LIMIT ?`, userID, limit)
 	if err != nil {
 		return nil, err
 	}

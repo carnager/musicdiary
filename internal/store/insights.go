@@ -13,7 +13,7 @@ import (
 )
 
 // EntityPeriodStats returns stats for an artist, album or track restricted to r.
-func (s *Store) EntityPeriodStats(ctx context.Context, col string, id int64, r Range) (*EntityStats, error) {
+func (s *Store) EntityPeriodStats(ctx context.Context, userID int64, col string, id int64, r Range) (*EntityStats, error) {
 	if col != "artist_id" && col != "album_id" && col != "track_id" {
 		return nil, fmt.Errorf("bad column")
 	}
@@ -24,8 +24,8 @@ func (s *Store) EntityPeriodStats(ctx context.Context, col string, id int64, r R
 	es := &EntityStats{}
 	var first, last sql.NullInt64
 	if err := s.db.QueryRowContext(ctx,
-		`SELECT count(*), min(listened_at), max(listened_at) FROM `+src+` WHERE `+col+`=? AND listened_at>=? AND listened_at<?`,
-		id, r.From, r.To).Scan(&es.Plays, &first, &last); err != nil {
+		`SELECT count(*), min(listened_at), max(listened_at) FROM `+src+` WHERE user_id=? AND `+col+`=? AND listened_at>=? AND listened_at<?`,
+		userID, id, r.From, r.To).Scan(&es.Plays, &first, &last); err != nil {
 		return nil, err
 	}
 	if first.Valid {
@@ -37,30 +37,30 @@ func (s *Store) EntityPeriodStats(ctx context.Context, col string, id int64, r R
 		es.LastListen = &v
 	}
 	var total int64
-	s.db.QueryRowContext(ctx, `SELECT count(*) FROM listens WHERE listened_at>=? AND listened_at<?`, r.From, r.To).Scan(&total)
+	s.db.QueryRowContext(ctx, `SELECT count(*) FROM listens WHERE user_id=? AND listened_at>=? AND listened_at<?`, userID, r.From, r.To).Scan(&total)
 	if total > 0 {
 		es.Share = float64(es.Plays) / float64(total)
 	}
 	if es.Plays > 0 {
 		s.db.QueryRowContext(ctx,
-			`SELECT count(*)+1 FROM (SELECT `+col+` FROM `+src+` WHERE listened_at>=? AND listened_at<? AND `+col+` IS NOT NULL GROUP BY `+col+` HAVING count(*) > ?)`,
-			r.From, r.To, es.Plays).Scan(&es.Rank)
+			`SELECT count(*)+1 FROM (SELECT `+col+` FROM `+src+` WHERE user_id=? AND listened_at>=? AND listened_at<? AND `+col+` IS NOT NULL GROUP BY `+col+` HAVING count(*) > ?)`,
+			userID, r.From, r.To, es.Plays).Scan(&es.Rank)
 	}
 	var secs sql.NullInt64
 	if col == "artist_id" {
 		s.db.QueryRowContext(ctx,
-			`SELECT sum(coalesce(t.duration_ms, 210000))/1000 FROM listen_artists la JOIN listens l ON l.id=la.listen_id JOIN tracks t ON t.id=l.track_id WHERE la.artist_id=? AND la.listened_at>=? AND la.listened_at<?`,
-			id, r.From, r.To).Scan(&secs)
+			`SELECT sum(coalesce(t.duration_ms, 210000))/1000 FROM listen_artists la JOIN listens l ON l.id=la.listen_id JOIN tracks t ON t.id=l.track_id WHERE la.user_id=? AND la.artist_id=? AND la.listened_at>=? AND la.listened_at<?`,
+			userID, id, r.From, r.To).Scan(&secs)
 	} else {
 		s.db.QueryRowContext(ctx,
-			`SELECT sum(coalesce(t.duration_ms, 210000))/1000 FROM listens l JOIN tracks t ON t.id=l.track_id WHERE l.`+col+`=? AND l.listened_at>=? AND l.listened_at<?`,
-			id, r.From, r.To).Scan(&secs)
+			`SELECT sum(coalesce(t.duration_ms, 210000))/1000 FROM listens l JOIN tracks t ON t.id=l.track_id WHERE l.user_id=? AND l.`+col+`=? AND l.listened_at>=? AND l.listened_at<?`,
+			userID, id, r.From, r.To).Scan(&secs)
 	}
 	es.Seconds = secs.Int64
 
-	loc := s.Location()
+	loc := s.UserLocation(userID)
 	months := map[string]int64{}
-	rows, err := s.db.QueryContext(ctx, `SELECT listened_at FROM `+src+` WHERE `+col+`=? AND listened_at>=? AND listened_at<?`, id, r.From, r.To)
+	rows, err := s.db.QueryContext(ctx, `SELECT listened_at FROM `+src+` WHERE user_id=? AND `+col+`=? AND listened_at>=? AND listened_at<?`, userID, id, r.From, r.To)
 	if err != nil {
 		return nil, err
 	}
@@ -77,12 +77,12 @@ func (s *Store) EntityPeriodStats(ctx context.Context, col string, id int64, r R
 	return es, rows.Err()
 }
 
-// ArtistAlbumsInRange lists an artist's albums played within r, ordered by plays in r.
-func (s *Store) ArtistAlbumsInRange(ctx context.Context, artistID int64, r Range) ([]Album, error) {
+// ArtistAlbumsInRange lists an artist's albums played by userID within r.
+func (s *Store) ArtistAlbumsInRange(ctx context.Context, userID, artistID int64, r Range) ([]Album, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT al.id,al.title,ar.id,ar.name,al.mbid,al.rg_mbid,count(*) c,min(l.listened_at),max(l.listened_at),al.image IS NOT NULL
 		FROM listens l JOIN albums al ON al.id=l.album_id JOIN artists ar ON ar.id=al.artist_id
-		WHERE al.artist_id=? AND l.listened_at>=? AND l.listened_at<?
-		GROUP BY al.id ORDER BY c DESC, al.title`, artistID, r.From, r.To)
+		WHERE l.user_id=? AND al.artist_id=? AND l.listened_at>=? AND l.listened_at<?
+		GROUP BY al.id ORDER BY c DESC, al.title`, userID, artistID, r.From, r.To)
 	if err != nil {
 		return nil, err
 	}
@@ -98,11 +98,11 @@ func (s *Store) ArtistAlbumsInRange(ctx context.Context, artistID int64, r Range
 	return out, rows.Err()
 }
 
-// ArtistTracksInRange lists tracks credited to artistID played within r.
-func (s *Store) ArtistTracksInRange(ctx context.Context, artistID int64, r Range, limit, offset int) ([]Track, int64, error) {
+// ArtistTracksInRange lists tracks credited to artistID played by userID within r.
+func (s *Store) ArtistTracksInRange(ctx context.Context, userID, artistID int64, r Range, limit, offset int) ([]Track, int64, error) {
 	var total int64
 	if err := s.db.QueryRowContext(ctx, `SELECT count(DISTINCT l.track_id) FROM listen_artists la JOIN listens l ON l.id=la.listen_id
-		WHERE la.artist_id=? AND la.listened_at>=? AND la.listened_at<?`, artistID, r.From, r.To).Scan(&total); err != nil {
+		WHERE la.user_id=? AND la.artist_id=? AND la.listened_at>=? AND la.listened_at<?`, userID, artistID, r.From, r.To).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	if limit <= 0 || limit > 500 {
@@ -113,21 +113,23 @@ func (s *Store) ArtistTracksInRange(ctx context.Context, artistID int64, r Range
 	}
 	ts, err := s.scanTracks(ctx, `SELECT t.id,t.title,a.id,t.credit,
 		coalesce(max(l.album_id),0),
-		t.mbid,t.msid,t.duration_ms,count(*) c,min(l.listened_at),max(l.listened_at),t.loved_at
+		t.mbid,t.msid,t.duration_ms,count(*) c,min(l.listened_at),max(l.listened_at),ut.loved_at
 		FROM listen_artists la JOIN listens l ON l.id=la.listen_id JOIN tracks t ON t.id=l.track_id JOIN artists a ON a.id=t.artist_id
-		WHERE la.artist_id=? AND la.listened_at>=? AND la.listened_at<?
-		GROUP BY t.id ORDER BY c DESC, t.title LIMIT ? OFFSET ?`, artistID, r.From, r.To, limit, offset)
+		LEFT JOIN user_tracks ut ON ut.user_id=la.user_id AND ut.track_id=t.id
+		WHERE la.user_id=? AND la.artist_id=? AND la.listened_at>=? AND la.listened_at<?
+		GROUP BY t.id ORDER BY c DESC, t.title LIMIT ? OFFSET ?`, userID, artistID, r.From, r.To, limit, offset)
 	return ts, total, err
 }
 
-// AlbumTracksInRange lists an album's tracks played within r.
-func (s *Store) AlbumTracksInRange(ctx context.Context, albumID int64, r Range) ([]Track, error) {
+// AlbumTracksInRange lists an album's tracks played by userID within r.
+func (s *Store) AlbumTracksInRange(ctx context.Context, userID, albumID int64, r Range) ([]Track, error) {
 	return s.scanTracks(ctx, `SELECT t.id,t.title,a.id,t.credit,
 		l.album_id,
-		t.mbid,t.msid,t.duration_ms,count(*) c,min(l.listened_at),max(l.listened_at),t.loved_at
+		t.mbid,t.msid,t.duration_ms,count(*) c,min(l.listened_at),max(l.listened_at),ut.loved_at
 		FROM listens l JOIN tracks t ON t.id=l.track_id JOIN artists a ON a.id=t.artist_id
-		WHERE l.album_id=? AND l.listened_at>=? AND l.listened_at<?
-		GROUP BY t.id ORDER BY c DESC, t.title`, albumID, r.From, r.To)
+		LEFT JOIN user_tracks ut ON ut.user_id=l.user_id AND ut.track_id=t.id
+		WHERE l.user_id=? AND l.album_id=? AND l.listened_at>=? AND l.listened_at<?
+		GROUP BY t.id ORDER BY c DESC, t.title`, userID, albumID, r.From, r.To)
 }
 
 // Collaborator is another artist credited on the same tracks as an artist.
@@ -139,7 +141,7 @@ type Collaborator struct {
 	Tracks   int64  `json:"tracks"`
 }
 
-func (s *Store) ArtistCollaborators(ctx context.Context, artistID int64, r *Range, limit int) ([]Collaborator, error) {
+func (s *Store) ArtistCollaborators(ctx context.Context, userID, artistID int64, r *Range, limit int) ([]Collaborator, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 12
 	}
@@ -148,8 +150,8 @@ func (s *Store) ArtistCollaborators(ctx context.Context, artistID int64, r *Rang
 		JOIN listen_artists la2 ON la2.listen_id = la1.listen_id AND la2.artist_id != la1.artist_id
 		JOIN listens l ON l.id = la1.listen_id
 		JOIN artists a ON a.id = la2.artist_id
-		WHERE la1.artist_id = ?`
-	args := []any{artistID}
+		WHERE la1.user_id = ? AND la1.artist_id = ?`
+	args := []any{userID, artistID}
 	if r != nil {
 		q += ` AND la1.listened_at >= ? AND la1.listened_at < ?`
 		args = append(args, r.From, r.To)
@@ -202,9 +204,9 @@ type CountryStat struct {
 }
 
 type EraStat struct {
-	Year    int   `json:"year"`
-	Plays   int64 `json:"plays"`
-	Albums  int64 `json:"albums"`
+	Year   int   `json:"year"`
+	Plays  int64 `json:"plays"`
+	Albums int64 `json:"albums"`
 }
 
 type DecadeStat struct {
@@ -224,17 +226,17 @@ type EraAlbum struct {
 }
 
 type Insights struct {
-	Range          Range         `json:"range"`
-	TotalListens   int64         `json:"total_listens"`
-	Genres         []GenreStat   `json:"genres"`
-	Countries      []CountryStat `json:"countries"`
-	Decades        []DecadeStat  `json:"decades"`
-	Years          []EraStat     `json:"years"`
-	AverageYear    int           `json:"average_year,omitempty"`
-	OldestAlbum    *EraAlbum     `json:"oldest_album,omitempty"`
-	NewestAlbum    *EraAlbum     `json:"newest_album,omitempty"`
-	TaggedArtists  int64         `json:"tagged_artists"`
-	DatedAlbums    int64         `json:"dated_albums"`
+	Range         Range         `json:"range"`
+	TotalListens  int64         `json:"total_listens"`
+	Genres        []GenreStat   `json:"genres"`
+	Countries     []CountryStat `json:"countries"`
+	Decades       []DecadeStat  `json:"decades"`
+	Years         []EraStat     `json:"years"`
+	AverageYear   int           `json:"average_year,omitempty"`
+	OldestAlbum   *EraAlbum     `json:"oldest_album,omitempty"`
+	NewestAlbum   *EraAlbum     `json:"newest_album,omitempty"`
+	TaggedArtists int64         `json:"tagged_artists"`
+	DatedAlbums   int64         `json:"dated_albums"`
 }
 
 func parseYear(s string) int {
@@ -248,7 +250,7 @@ func parseYear(s string) int {
 	return y
 }
 
-func (s *Store) Insights(ctx context.Context, r Range) (*Insights, error) {
+func (s *Store) Insights(ctx context.Context, userID int64, r Range) (*Insights, error) {
 	in := &Insights{
 		Range:     r,
 		Genres:    []GenreStat{},
@@ -257,21 +259,21 @@ func (s *Store) Insights(ctx context.Context, r Range) (*Insights, error) {
 		Years:     []EraStat{},
 	}
 	if r.Period == "all" {
-		s.db.QueryRowContext(ctx, `SELECT count(*) FROM listens`).Scan(&in.TotalListens)
+		s.db.QueryRowContext(ctx, `SELECT count(*) FROM listens WHERE user_id=?`, userID).Scan(&in.TotalListens)
 	} else {
-		s.db.QueryRowContext(ctx, `SELECT count(*) FROM listens WHERE listened_at>=? AND listened_at<?`, r.From, r.To).Scan(&in.TotalListens)
+		s.db.QueryRowContext(ctx, `SELECT count(*) FROM listens WHERE user_id=? AND listened_at>=? AND listened_at<?`, userID, r.From, r.To).Scan(&in.TotalListens)
 	}
 
 	// 1. Artists -> genres & countries
 	var arows *sql.Rows
 	var err error
 	if r.Period == "all" {
-		arows, err = s.db.QueryContext(ctx, `SELECT info, plays FROM artists WHERE plays>0 AND info IS NOT NULL`)
+		arows, err = s.db.QueryContext(ctx, `SELECT a.info, ua.plays FROM user_artists ua JOIN artists a ON a.id=ua.artist_id WHERE ua.user_id=? AND ua.plays>0 AND a.info IS NOT NULL`, userID)
 	} else {
 		arows, err = s.db.QueryContext(ctx, `SELECT a.info, count(*) c
 			FROM listen_artists la JOIN artists a ON a.id=la.artist_id
-			WHERE la.listened_at>=? AND la.listened_at<? AND a.info IS NOT NULL
-			GROUP BY a.id`, r.From, r.To)
+			WHERE la.user_id=? AND la.listened_at>=? AND la.listened_at<? AND a.info IS NOT NULL
+			GROUP BY a.id`, userID, r.From, r.To)
 	}
 	if err != nil {
 		return nil, err
@@ -363,13 +365,14 @@ func (s *Store) Insights(ctx context.Context, r Range) (*Insights, error) {
 	// 2. Albums -> release years & decades
 	var alrows *sql.Rows
 	if r.Period == "all" {
-		alrows, err = s.db.QueryContext(ctx, `SELECT al.id, al.title, ar.id, ar.name, al.info, al.plays
-			FROM albums al JOIN artists ar ON ar.id=al.artist_id WHERE al.plays>0 AND al.info IS NOT NULL`)
+		alrows, err = s.db.QueryContext(ctx, `SELECT al.id, al.title, ar.id, ar.name, al.info, ua.plays
+			FROM user_albums ua JOIN albums al ON al.id=ua.album_id JOIN artists ar ON ar.id=al.artist_id
+			WHERE ua.user_id=? AND ua.plays>0 AND al.info IS NOT NULL`, userID)
 	} else {
 		alrows, err = s.db.QueryContext(ctx, `SELECT al.id, al.title, ar.id, ar.name, al.info, count(*) c
 			FROM listens l JOIN albums al ON al.id=l.album_id JOIN artists ar ON ar.id=al.artist_id
-			WHERE l.listened_at>=? AND l.listened_at<? AND al.info IS NOT NULL
-			GROUP BY al.id`, r.From, r.To)
+			WHERE l.user_id=? AND l.listened_at>=? AND l.listened_at<? AND al.info IS NOT NULL
+			GROUP BY al.id`, userID, r.From, r.To)
 	}
 	if err != nil {
 		return nil, err
@@ -476,7 +479,7 @@ func hasTag(list []string, target string) bool {
 	return false
 }
 
-func (s *Store) TagDetail(ctx context.Context, tag string, r Range, limit int) (*TagDetail, error) {
+func (s *Store) TagDetail(ctx context.Context, userID int64, tag string, r Range, limit int) (*TagDetail, error) {
 	norm := strings.ToLower(strings.TrimSpace(tag))
 	if norm == "" {
 		return nil, ErrNotFound
@@ -488,20 +491,22 @@ func (s *Store) TagDetail(ctx context.Context, tag string, r Range, limit int) (
 
 	var totalListens int64
 	if r.Period == "all" {
-		s.db.QueryRowContext(ctx, `SELECT count(*) FROM listens`).Scan(&totalListens)
+		s.db.QueryRowContext(ctx, `SELECT count(*) FROM listens WHERE user_id=?`, userID).Scan(&totalListens)
 	} else {
-		s.db.QueryRowContext(ctx, `SELECT count(*) FROM listens WHERE listened_at>=? AND listened_at<?`, r.From, r.To).Scan(&totalListens)
+		s.db.QueryRowContext(ctx, `SELECT count(*) FROM listens WHERE user_id=? AND listened_at>=? AND listened_at<?`, userID, r.From, r.To).Scan(&totalListens)
 	}
 
 	var arows *sql.Rows
 	var err error
 	if r.Period == "all" {
-		arows, err = s.db.QueryContext(ctx, `SELECT id, name, plays, image IS NOT NULL, info FROM artists WHERE plays>0 AND info IS NOT NULL`)
+		arows, err = s.db.QueryContext(ctx, `SELECT a.id, a.name, ua.plays, a.image IS NOT NULL, a.info
+			FROM user_artists ua JOIN artists a ON a.id=ua.artist_id
+			WHERE ua.user_id=? AND ua.plays>0 AND a.info IS NOT NULL`, userID)
 	} else {
 		arows, err = s.db.QueryContext(ctx, `SELECT a.id, a.name, count(*) c, a.image IS NOT NULL, a.info
 			FROM listen_artists la JOIN artists a ON a.id=la.artist_id
-			WHERE la.listened_at>=? AND la.listened_at<? AND a.info IS NOT NULL
-			GROUP BY a.id`, r.From, r.To)
+			WHERE la.user_id=? AND la.listened_at>=? AND la.listened_at<? AND a.info IS NOT NULL
+			GROUP BY a.id`, userID, r.From, r.To)
 	}
 	if err != nil {
 		return nil, err
@@ -551,12 +556,13 @@ func (s *Store) TagDetail(ctx context.Context, tag string, r Range, limit int) (
 
 	var alrows *sql.Rows
 	if r.Period == "all" {
-		alrows, err = s.db.QueryContext(ctx, `SELECT al.id, al.title, ar.id, ar.name, al.plays, al.image IS NOT NULL, coalesce(al.info,'')
-			FROM albums al JOIN artists ar ON ar.id=al.artist_id WHERE al.plays>0`)
+		alrows, err = s.db.QueryContext(ctx, `SELECT al.id, al.title, ar.id, ar.name, ua.plays, al.image IS NOT NULL, coalesce(al.info,'')
+			FROM user_albums ua JOIN albums al ON al.id=ua.album_id JOIN artists ar ON ar.id=al.artist_id
+			WHERE ua.user_id=? AND ua.plays>0`, userID)
 	} else {
 		alrows, err = s.db.QueryContext(ctx, `SELECT al.id, al.title, ar.id, ar.name, count(*) c, al.image IS NOT NULL, coalesce(al.info,'')
 			FROM listens l JOIN albums al ON al.id=l.album_id JOIN artists ar ON ar.id=al.artist_id
-			WHERE l.listened_at>=? AND l.listened_at<? GROUP BY al.id`, r.From, r.To)
+			WHERE l.user_id=? AND l.listened_at>=? AND l.listened_at<? GROUP BY al.id`, userID, r.From, r.To)
 	}
 	if err != nil {
 		return nil, err
@@ -626,8 +632,8 @@ type Milestones struct {
 
 var baseMilestones = []int64{1, 100, 500, 1000, 2500, 5000, 10000, 25000, 50000, 75000, 100000}
 
-func (s *Store) Milestones(ctx context.Context) (*Milestones, error) {
-	total, err := s.ListenCount(ctx)
+func (s *Store) Milestones(ctx context.Context, userID int64) (*Milestones, error) {
+	total, err := s.ListenCount(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -657,7 +663,7 @@ func (s *Store) Milestones(ctx context.Context) (*Milestones, error) {
 	nums := make([]int64, 0, len(targets))
 	for i := len(targets) - 1; i >= 0; i-- {
 		n := targets[i]
-		row := s.db.QueryRowContext(ctx, `SELECT `+listenCols+listenJoins+` ORDER BY l.listened_at ASC, l.id ASC LIMIT 1 OFFSET ?`, n-1)
+		row := s.db.QueryRowContext(ctx, `SELECT `+listenCols+listenJoins+` WHERE l.user_id=? ORDER BY l.listened_at ASC, l.id ASC LIMIT 1 OFFSET ?`, userID, n-1)
 		l, err := scanListen(row)
 		if err != nil {
 			continue

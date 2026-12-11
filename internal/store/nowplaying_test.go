@@ -17,7 +17,7 @@ func TestSettleNowPlaying(t *testing.T) {
 
 	now := time.Now().Unix()
 	playing := func() string {
-		np, err := st.NowPlaying(ctx)
+		np, err := st.NowPlaying(ctx, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -28,15 +28,15 @@ func TestSettleNowPlaying(t *testing.T) {
 	}
 	submit := func(track string, at int64, durMs int64) {
 		ins := []ListenInput{{Artist: "Levellers", Track: track, ListenedAt: at, DurationMs: durMs}}
-		if _, err := st.AddListens(ctx, ins); err != nil {
+		if _, err := st.AddListens(ctx, 1, ins); err != nil {
 			t.Fatal(err)
 		}
-		if err := st.SettleNowPlaying(ctx, ins); err != nil {
+		if err := st.SettleNowPlaying(ctx, 1, ins); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	if err := st.SetNowPlaying(ctx, ListenInput{Artist: "Levellers", Track: "One Way"}); err != nil {
+	if err := st.SetNowPlaying(ctx, 1, ListenInput{Artist: "Levellers", Track: "One Way"}); err != nil {
 		t.Fatal(err)
 	}
 

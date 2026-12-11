@@ -62,7 +62,7 @@ type LastFMParams struct {
 	Loved   bool   `json:"loved"`
 }
 
-func (m *Manager) StartLastFM(p LastFMParams) (int64, error) {
+func (m *Manager) StartLastFM(userID int64, p LastFMParams) (int64, error) {
 	key := m.st.Setting("lastfm_key")
 	if key == "" {
 		return 0, errors.New("a Last.fm API key is required (Settings)")
@@ -70,7 +70,7 @@ func (m *Manager) StartLastFM(p LastFMParams) (int64, error) {
 	if p.User == "" {
 		return 0, errors.New("user is required")
 	}
-	return m.start("lastfm", p, func(j *job) error {
+	return m.start(userID, "lastfm", p, func(j *job) error {
 		base := "https://ws.audioscrobbler.com/2.0/?format=json&api_key=" + url.QueryEscape(key) + "&user=" + url.QueryEscape(p.User)
 		if p.Listens {
 			to := time.Now().Unix()
@@ -144,7 +144,7 @@ type ListenBrainzParams struct {
 	Loved   bool   `json:"loved"`
 }
 
-func (m *Manager) StartListenBrainz(p ListenBrainzParams) (int64, error) {
+func (m *Manager) StartListenBrainz(userID int64, p ListenBrainzParams) (int64, error) {
 	if p.User == "" {
 		return 0, errors.New("user is required")
 	}
@@ -159,7 +159,7 @@ func (m *Manager) StartListenBrainz(p ListenBrainzParams) (int64, error) {
 	if p.Token != "" {
 		hdr.Set("Authorization", "Token "+p.Token)
 	}
-	return m.start("listenbrainz", p, func(j *job) error {
+	return m.start(userID, "listenbrainz", p, func(j *job) error {
 		userURL := p.BaseURL + "/1/user/" + url.PathEscape(p.User)
 		if p.Listens {
 			var total int64
@@ -253,7 +253,7 @@ func (j *job) loveFeedback(f lb.Feedback) {
 		return
 	}
 	if id, err := j.m.st.TrackByRef(j.ctx, f.RecordingMBID, f.RecordingMSID); err == nil {
-		j.m.st.SetLoved(j.ctx, id, true, int64(f.Created))
+		j.m.st.SetLoved(j.ctx, j.userID, id, true, int64(f.Created))
 		j.loved++
 	} else if f.RecordingMBID != "" {
 		// Loved but never listened to (or listened under another id):
@@ -300,7 +300,7 @@ func (j *job) resolvePendingLoves() error {
 			artist.WriteString(ac.Name + ac.JoinPhrase)
 		}
 		in := store.ListenInput{Artist: artist.String(), Track: rec.Title, RecordingMBID: f.RecordingMBID, DurationMs: rec.Length}
-		if ok, err := j.m.st.LoveByName(j.ctx, in, int64(f.Created)); err == nil && ok {
+		if ok, err := j.m.st.LoveByName(j.ctx, j.userID, in, int64(f.Created)); err == nil && ok {
 			j.loved++
 		} else if err != nil {
 			j.unresolvedLoves++

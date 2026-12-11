@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,12 +33,28 @@ CREATE TABLE IF NOT EXISTS settings (
 	value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS users (
+	id            INTEGER PRIMARY KEY,
+	username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+	password_hash TEXT NOT NULL DEFAULT '',
+	is_admin      INTEGER NOT NULL DEFAULT 0,
+	public        INTEGER NOT NULL DEFAULT 0,
+	timezone      TEXT NOT NULL DEFAULT '',
+	relay_enabled INTEGER NOT NULL DEFAULT 0,
+	relay_url     TEXT NOT NULL DEFAULT '',
+	relay_token   TEXT NOT NULL DEFAULT '',
+	latest_import INTEGER NOT NULL DEFAULT 0,
+	created_at    INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS tokens (
 	token      TEXT PRIMARY KEY,
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	name       TEXT NOT NULL,
 	created_at INTEGER NOT NULL,
 	last_used  INTEGER
 );
+CREATE INDEX IF NOT EXISTS tokens_user ON tokens(user_id);
 
 CREATE TABLE IF NOT EXISTS artists (
 	id           INTEGER PRIMARY KEY,
@@ -101,16 +118,49 @@ CREATE INDEX IF NOT EXISTS track_artists_artist ON track_artists(artist_id, trac
 
 CREATE INDEX IF NOT EXISTS tracks_mbid ON tracks(mbid) WHERE mbid IS NOT NULL;
 CREATE INDEX IF NOT EXISTS tracks_msid ON tracks(msid);
-CREATE INDEX IF NOT EXISTS tracks_loved ON tracks(loved_at) WHERE loved_at IS NOT NULL;
-CREATE INDEX IF NOT EXISTS artists_first ON artists(first_listen);
 CREATE INDEX IF NOT EXISTS artists_mbid ON artists(mbid) WHERE mbid IS NOT NULL;
-CREATE INDEX IF NOT EXISTS albums_first ON albums(first_listen);
-CREATE INDEX IF NOT EXISTS tracks_first ON tracks(first_listen);
 CREATE INDEX IF NOT EXISTS artists_enrich ON artists(enriched_at, plays);
 CREATE INDEX IF NOT EXISTS albums_enrich ON albums(enriched_at, plays);
 
+-- per-user entity rollups maintained by triggers on listens / listen_artists
+CREATE TABLE IF NOT EXISTS user_artists (
+	user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	artist_id    INTEGER NOT NULL REFERENCES artists(id),
+	plays        INTEGER NOT NULL DEFAULT 0,
+	first_listen INTEGER,
+	last_listen  INTEGER,
+	PRIMARY KEY (user_id, artist_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS user_artists_first ON user_artists(user_id, first_listen);
+CREATE INDEX IF NOT EXISTS user_artists_plays ON user_artists(user_id, plays);
+
+CREATE TABLE IF NOT EXISTS user_albums (
+	user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	album_id     INTEGER NOT NULL REFERENCES albums(id),
+	plays        INTEGER NOT NULL DEFAULT 0,
+	first_listen INTEGER,
+	last_listen  INTEGER,
+	PRIMARY KEY (user_id, album_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS user_albums_first ON user_albums(user_id, first_listen);
+CREATE INDEX IF NOT EXISTS user_albums_plays ON user_albums(user_id, plays);
+
+CREATE TABLE IF NOT EXISTS user_tracks (
+	user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	track_id     INTEGER NOT NULL REFERENCES tracks(id),
+	plays        INTEGER NOT NULL DEFAULT 0,
+	first_listen INTEGER,
+	last_listen  INTEGER,
+	loved_at     INTEGER,
+	PRIMARY KEY (user_id, track_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS user_tracks_first ON user_tracks(user_id, first_listen);
+CREATE INDEX IF NOT EXISTS user_tracks_plays ON user_tracks(user_id, plays);
+CREATE INDEX IF NOT EXISTS user_tracks_loved ON user_tracks(user_id, loved_at) WHERE loved_at IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS listens (
 	id          INTEGER PRIMARY KEY,
+	user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	listened_at INTEGER NOT NULL,
 	track_id    INTEGER NOT NULL REFERENCES tracks(id),
 	artist_id   INTEGER NOT NULL REFERENCES artists(id),
@@ -118,26 +168,27 @@ CREATE TABLE IF NOT EXISTS listens (
 	client      TEXT,
 	source      TEXT,
 	extra       TEXT,
-	UNIQUE(listened_at, track_id)
+	UNIQUE(user_id, listened_at, track_id)
 );
-CREATE INDEX IF NOT EXISTS listens_time ON listens(listened_at, artist_id, album_id, track_id);
-CREATE INDEX IF NOT EXISTS listens_artist ON listens(artist_id, listened_at);
-CREATE INDEX IF NOT EXISTS listens_album ON listens(album_id, listened_at);
-CREATE INDEX IF NOT EXISTS listens_track ON listens(track_id, listened_at);
+CREATE INDEX IF NOT EXISTS listens_time ON listens(user_id, listened_at, artist_id, album_id, track_id);
+CREATE INDEX IF NOT EXISTS listens_artist ON listens(user_id, artist_id, listened_at);
+CREATE INDEX IF NOT EXISTS listens_album ON listens(user_id, album_id, listened_at);
+CREATE INDEX IF NOT EXISTS listens_track ON listens(user_id, track_id, listened_at);
 
 -- one row per credited artist and listen; artist statistics use this table
 CREATE TABLE IF NOT EXISTS listen_artists (
+	user_id     INTEGER NOT NULL,
 	artist_id   INTEGER NOT NULL,
 	listened_at INTEGER NOT NULL,
 	listen_id   INTEGER NOT NULL,
-	PRIMARY KEY (artist_id, listened_at, listen_id)
+	PRIMARY KEY (user_id, artist_id, listened_at, listen_id)
 ) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS listen_artists_time ON listen_artists(listened_at, artist_id);
+CREATE INDEX IF NOT EXISTS listen_artists_time ON listen_artists(user_id, listened_at, artist_id);
 CREATE INDEX IF NOT EXISTS listen_artists_listen ON listen_artists(listen_id);
 
 CREATE TRIGGER IF NOT EXISTS listens_ai AFTER INSERT ON listens BEGIN
-	INSERT OR IGNORE INTO listen_artists(artist_id, listened_at, listen_id)
-		SELECT artist_id, NEW.listened_at, NEW.id FROM track_artists WHERE track_id = NEW.track_id;
+	INSERT OR IGNORE INTO listen_artists(user_id, artist_id, listened_at, listen_id)
+		SELECT NEW.user_id, artist_id, NEW.listened_at, NEW.id FROM track_artists WHERE track_id = NEW.track_id;
 	UPDATE tracks SET plays = plays + 1,
 		first_listen = min(coalesce(first_listen, NEW.listened_at), NEW.listened_at),
 		last_listen  = max(coalesce(last_listen,  NEW.listened_at), NEW.listened_at)
@@ -146,18 +197,40 @@ CREATE TRIGGER IF NOT EXISTS listens_ai AFTER INSERT ON listens BEGIN
 		first_listen = min(coalesce(first_listen, NEW.listened_at), NEW.listened_at),
 		last_listen  = max(coalesce(last_listen,  NEW.listened_at), NEW.listened_at)
 		WHERE id = NEW.album_id;
+	INSERT INTO user_tracks(user_id, track_id, plays, first_listen, last_listen)
+		VALUES(NEW.user_id, NEW.track_id, 1, NEW.listened_at, NEW.listened_at)
+		ON CONFLICT(user_id, track_id) DO UPDATE SET
+			plays = plays + 1,
+			first_listen = min(coalesce(first_listen, excluded.first_listen), excluded.first_listen),
+			last_listen  = max(coalesce(last_listen,  excluded.last_listen),  excluded.last_listen);
+	INSERT INTO user_albums(user_id, album_id, plays, first_listen, last_listen)
+		SELECT NEW.user_id, NEW.album_id, 1, NEW.listened_at, NEW.listened_at WHERE NEW.album_id IS NOT NULL
+		ON CONFLICT(user_id, album_id) DO UPDATE SET
+			plays = plays + 1,
+			first_listen = min(coalesce(first_listen, excluded.first_listen), excluded.first_listen),
+			last_listen  = max(coalesce(last_listen,  excluded.last_listen),  excluded.last_listen);
 END;
 
 CREATE TRIGGER IF NOT EXISTS listens_ad AFTER DELETE ON listens BEGIN
 	DELETE FROM listen_artists WHERE listen_id = OLD.id;
-	UPDATE tracks SET plays = plays - 1,
+	UPDATE tracks SET plays = max(plays - 1, 0),
 		first_listen = (SELECT min(listened_at) FROM listens WHERE track_id = OLD.track_id),
 		last_listen  = (SELECT max(listened_at) FROM listens WHERE track_id = OLD.track_id)
 		WHERE id = OLD.track_id;
-	UPDATE albums SET plays = plays - 1,
+	UPDATE albums SET plays = max(plays - 1, 0),
 		first_listen = (SELECT min(listened_at) FROM listens WHERE album_id = OLD.album_id),
 		last_listen  = (SELECT max(listened_at) FROM listens WHERE album_id = OLD.album_id)
 		WHERE id = OLD.album_id;
+	UPDATE user_tracks SET plays = max(plays - 1, 0),
+		first_listen = (SELECT min(listened_at) FROM listens WHERE user_id = OLD.user_id AND track_id = OLD.track_id),
+		last_listen  = (SELECT max(listened_at) FROM listens WHERE user_id = OLD.user_id AND track_id = OLD.track_id)
+		WHERE user_id = OLD.user_id AND track_id = OLD.track_id;
+	DELETE FROM user_tracks WHERE user_id = OLD.user_id AND track_id = OLD.track_id AND plays <= 0 AND loved_at IS NULL;
+	UPDATE user_albums SET plays = max(plays - 1, 0),
+		first_listen = (SELECT min(listened_at) FROM listens WHERE user_id = OLD.user_id AND album_id = OLD.album_id),
+		last_listen  = (SELECT max(listened_at) FROM listens WHERE user_id = OLD.user_id AND album_id = OLD.album_id)
+		WHERE user_id = OLD.user_id AND album_id = OLD.album_id;
+	DELETE FROM user_albums WHERE user_id = OLD.user_id AND album_id = OLD.album_id AND plays <= 0;
 END;
 
 CREATE TRIGGER IF NOT EXISTS listen_artists_ai AFTER INSERT ON listen_artists BEGIN
@@ -165,13 +238,24 @@ CREATE TRIGGER IF NOT EXISTS listen_artists_ai AFTER INSERT ON listen_artists BE
 		first_listen = min(coalesce(first_listen, NEW.listened_at), NEW.listened_at),
 		last_listen  = max(coalesce(last_listen,  NEW.listened_at), NEW.listened_at)
 		WHERE id = NEW.artist_id;
+	INSERT INTO user_artists(user_id, artist_id, plays, first_listen, last_listen)
+		VALUES(NEW.user_id, NEW.artist_id, 1, NEW.listened_at, NEW.listened_at)
+		ON CONFLICT(user_id, artist_id) DO UPDATE SET
+			plays = plays + 1,
+			first_listen = min(coalesce(first_listen, excluded.first_listen), excluded.first_listen),
+			last_listen  = max(coalesce(last_listen,  excluded.last_listen),  excluded.last_listen);
 END;
 
 CREATE TRIGGER IF NOT EXISTS listen_artists_ad AFTER DELETE ON listen_artists BEGIN
-	UPDATE artists SET plays = plays - 1,
+	UPDATE artists SET plays = max(plays - 1, 0),
 		first_listen = (SELECT min(listened_at) FROM listen_artists WHERE artist_id = OLD.artist_id),
 		last_listen  = (SELECT max(listened_at) FROM listen_artists WHERE artist_id = OLD.artist_id)
 		WHERE id = OLD.artist_id;
+	UPDATE user_artists SET plays = max(plays - 1, 0),
+		first_listen = (SELECT min(listened_at) FROM listen_artists WHERE user_id = OLD.user_id AND artist_id = OLD.artist_id),
+		last_listen  = (SELECT max(listened_at) FROM listen_artists WHERE user_id = OLD.user_id AND artist_id = OLD.artist_id)
+		WHERE user_id = OLD.user_id AND artist_id = OLD.artist_id;
+	DELETE FROM user_artists WHERE user_id = OLD.user_id AND artist_id = OLD.artist_id AND plays <= 0;
 END;
 
 -- recording_msids assigned by ListenBrainz (from imports), so feedback and
@@ -182,7 +266,7 @@ CREATE TABLE IF NOT EXISTS track_msids (
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS now_playing (
-	id         INTEGER PRIMARY KEY CHECK (id = 1),
+	user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
 	track_id   INTEGER NOT NULL,
 	album_id   INTEGER,
 	client     TEXT,
@@ -192,6 +276,7 @@ CREATE TABLE IF NOT EXISTS now_playing (
 
 CREATE TABLE IF NOT EXISTS import_jobs (
 	id          INTEGER PRIMARY KEY,
+	user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	kind        TEXT NOT NULL,
 	params      TEXT,
 	status      TEXT NOT NULL,
@@ -202,19 +287,24 @@ CREATE TABLE IF NOT EXISTS import_jobs (
 	started_at  INTEGER NOT NULL,
 	finished_at INTEGER
 );
+CREATE INDEX IF NOT EXISTS import_jobs_user ON import_jobs(user_id, id DESC);
 
 CREATE TABLE IF NOT EXISTS relay_queue (
 	id         INTEGER PRIMARY KEY,
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	payload    TEXT NOT NULL,   -- one ListenBrainz listen as JSON
 	created_at INTEGER NOT NULL,
 	attempts   INTEGER NOT NULL DEFAULT 0,
 	next_try   INTEGER NOT NULL DEFAULT 0
 );
+CREATE INDEX IF NOT EXISTS relay_queue_user ON relay_queue(user_id, next_try, id);
 
 CREATE TABLE IF NOT EXISTS sessions (
 	id         TEXT PRIMARY KEY,
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	expires_at INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
 `
 
 // Open opens (and migrates) the database at path.
@@ -235,9 +325,30 @@ func Open(path string, loc *time.Location) (*Store, error) {
 	}
 	// Left over from the removed music library scan; covers it found stay.
 	db.Exec(`DROP TABLE IF EXISTS library_albums; DELETE FROM settings WHERE key='library_paths'`)
+
+	// Detect legacy single-user database and migrate it to multi-user.
+	var hasListens, hasUsers int
+	db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='listens'`).Scan(&hasListens)
+	db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='users'`).Scan(&hasUsers)
+	if hasListens == 1 && hasUsers == 0 {
+		if err := migrateSingleToMulti(db); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrate to multi-user: %w", err)
+		}
+	}
+
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	// Ensure a default admin user exists on fresh databases.
+	var userCount int
+	db.QueryRow(`SELECT count(*) FROM users`).Scan(&userCount)
+	if userCount == 0 {
+		if _, err := db.Exec(`INSERT INTO users(id, username, is_admin, created_at) VALUES(1, 'me', 1, ?)`, time.Now().Unix()); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("seed default user: %w", err)
+		}
 	}
 	if loc == nil {
 		loc = time.Local
@@ -245,6 +356,245 @@ func Open(path string, loc *time.Location) (*Store, error) {
 	st := &Store{db: db}
 	st.loc.Store(loc)
 	return st, nil
+}
+
+// migrateSingleToMulti upgrades a single-user v1 database in place, assigning
+// all existing data and settings to user #1 (admin).
+func migrateSingleToMulti(db *sql.DB) error {
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
+		return err
+	}
+	defer conn.ExecContext(ctx, `PRAGMA foreign_keys = ON`)
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	rollback := true
+	defer func() {
+		if rollback {
+			tx.Rollback()
+		}
+	}()
+
+	getSetting := func(k string) string {
+		var v string
+		tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=?`, k).Scan(&v)
+		return v
+	}
+
+	username := strings.TrimSpace(getSetting("username"))
+	if username == "" {
+		username = "me"
+	}
+	pwHash := getSetting("password_hash")
+	isPublic := 0
+	if getSetting("public") == "1" {
+		isPublic = 1
+	}
+	tz := strings.TrimSpace(getSetting("timezone"))
+	relayEnabled := 0
+	if getSetting("relay_enabled") == "1" {
+		relayEnabled = 1
+	}
+	relayURL := strings.TrimSpace(getSetting("relay_url"))
+	relayToken := strings.TrimSpace(getSetting("relay_token"))
+	latestImport, _ := strconv.ParseInt(strings.TrimSpace(getSetting("latest_import")), 10, 64)
+
+	stmts := []string{
+		`DROP TRIGGER IF EXISTS listens_ai`,
+		`DROP TRIGGER IF EXISTS listens_ad`,
+		`DROP TRIGGER IF EXISTS listen_artists_ai`,
+		`DROP TRIGGER IF EXISTS listen_artists_ad`,
+
+		`CREATE TABLE users (
+			id            INTEGER PRIMARY KEY,
+			username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+			password_hash TEXT NOT NULL DEFAULT '',
+			is_admin      INTEGER NOT NULL DEFAULT 0,
+			public        INTEGER NOT NULL DEFAULT 0,
+			timezone      TEXT NOT NULL DEFAULT '',
+			relay_enabled INTEGER NOT NULL DEFAULT 0,
+			relay_url     TEXT NOT NULL DEFAULT '',
+			relay_token   TEXT NOT NULL DEFAULT '',
+			latest_import INTEGER NOT NULL DEFAULT 0,
+			created_at    INTEGER NOT NULL
+		)`,
+	}
+	for _, q := range stmts {
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			return err
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO users(id, username, password_hash, is_admin, public, timezone, relay_enabled, relay_url, relay_token, latest_import, created_at)
+		 VALUES(1, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
+		username, pwHash, isPublic, tz, relayEnabled, relayURL, relayToken, latestImport, time.Now().Unix(),
+	); err != nil {
+		return err
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key IN ('username','password_hash','public','timezone','relay_enabled','relay_url','relay_token','latest_import')`); err != nil {
+		return err
+	}
+
+	rebuild := []string{
+		// tokens
+		`CREATE TABLE tokens_new (
+			token      TEXT PRIMARY KEY,
+			user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			name       TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			last_used  INTEGER
+		)`,
+		`INSERT INTO tokens_new(token, user_id, name, created_at, last_used)
+			SELECT token, 1, name, created_at, last_used FROM tokens`,
+		`DROP TABLE tokens`,
+		`ALTER TABLE tokens_new RENAME TO tokens`,
+
+		// sessions
+		`CREATE TABLE sessions_new (
+			id         TEXT PRIMARY KEY,
+			user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			expires_at INTEGER NOT NULL
+		)`,
+		`INSERT INTO sessions_new(id, user_id, expires_at)
+			SELECT id, 1, expires_at FROM sessions`,
+		`DROP TABLE sessions`,
+		`ALTER TABLE sessions_new RENAME TO sessions`,
+
+		// listens
+		`CREATE TABLE listens_new (
+			id          INTEGER PRIMARY KEY,
+			user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			listened_at INTEGER NOT NULL,
+			track_id    INTEGER NOT NULL REFERENCES tracks(id),
+			artist_id   INTEGER NOT NULL REFERENCES artists(id),
+			album_id    INTEGER REFERENCES albums(id),
+			client      TEXT,
+			source      TEXT,
+			extra       TEXT,
+			UNIQUE(user_id, listened_at, track_id)
+		)`,
+		`INSERT INTO listens_new(id, user_id, listened_at, track_id, artist_id, album_id, client, source, extra)
+			SELECT id, 1, listened_at, track_id, artist_id, album_id, client, source, extra FROM listens`,
+		`DROP TABLE listens`,
+		`ALTER TABLE listens_new RENAME TO listens`,
+
+		// listen_artists
+		`CREATE TABLE listen_artists_new (
+			user_id     INTEGER NOT NULL,
+			artist_id   INTEGER NOT NULL,
+			listened_at INTEGER NOT NULL,
+			listen_id   INTEGER NOT NULL,
+			PRIMARY KEY (user_id, artist_id, listened_at, listen_id)
+		) WITHOUT ROWID`,
+		`INSERT INTO listen_artists_new(user_id, artist_id, listened_at, listen_id)
+			SELECT 1, artist_id, listened_at, listen_id FROM listen_artists`,
+		`DROP TABLE listen_artists`,
+		`ALTER TABLE listen_artists_new RENAME TO listen_artists`,
+
+		// now_playing
+		`CREATE TABLE now_playing_new (
+			user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+			track_id   INTEGER NOT NULL,
+			album_id   INTEGER,
+			client     TEXT,
+			started_at INTEGER NOT NULL,
+			expires_at INTEGER NOT NULL
+		)`,
+		`INSERT INTO now_playing_new(user_id, track_id, album_id, client, started_at, expires_at)
+			SELECT 1, track_id, album_id, client, started_at, expires_at FROM now_playing`,
+		`DROP TABLE now_playing`,
+		`ALTER TABLE now_playing_new RENAME TO now_playing`,
+
+		// import_jobs
+		`CREATE TABLE import_jobs_new (
+			id          INTEGER PRIMARY KEY,
+			user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			kind        TEXT NOT NULL,
+			params      TEXT,
+			status      TEXT NOT NULL,
+			imported    INTEGER NOT NULL DEFAULT 0,
+			skipped     INTEGER NOT NULL DEFAULT 0,
+			loved       INTEGER NOT NULL DEFAULT 0,
+			message     TEXT,
+			started_at  INTEGER NOT NULL,
+			finished_at INTEGER
+		)`,
+		`INSERT INTO import_jobs_new(id, user_id, kind, params, status, imported, skipped, loved, message, started_at, finished_at)
+			SELECT id, 1, kind, params, status, imported, skipped, loved, message, started_at, finished_at FROM import_jobs`,
+		`DROP TABLE import_jobs`,
+		`ALTER TABLE import_jobs_new RENAME TO import_jobs`,
+
+		// relay_queue
+		`CREATE TABLE relay_queue_new (
+			id         INTEGER PRIMARY KEY,
+			user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			payload    TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			attempts   INTEGER NOT NULL DEFAULT 0,
+			next_try   INTEGER NOT NULL DEFAULT 0
+		)`,
+		`INSERT INTO relay_queue_new(id, user_id, payload, created_at, attempts, next_try)
+			SELECT id, 1, payload, created_at, attempts, next_try FROM relay_queue`,
+		`DROP TABLE relay_queue`,
+		`ALTER TABLE relay_queue_new RENAME TO relay_queue`,
+
+		// per-user rollups
+		`CREATE TABLE user_artists (
+			user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			artist_id    INTEGER NOT NULL REFERENCES artists(id),
+			plays        INTEGER NOT NULL DEFAULT 0,
+			first_listen INTEGER,
+			last_listen  INTEGER,
+			PRIMARY KEY (user_id, artist_id)
+		) WITHOUT ROWID`,
+		`INSERT INTO user_artists(user_id, artist_id, plays, first_listen, last_listen)
+			SELECT 1, id, plays, first_listen, last_listen FROM artists WHERE plays > 0`,
+
+		`CREATE TABLE user_albums (
+			user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			album_id     INTEGER NOT NULL REFERENCES albums(id),
+			plays        INTEGER NOT NULL DEFAULT 0,
+			first_listen INTEGER,
+			last_listen  INTEGER,
+			PRIMARY KEY (user_id, album_id)
+		) WITHOUT ROWID`,
+		`INSERT INTO user_albums(user_id, album_id, plays, first_listen, last_listen)
+			SELECT 1, id, plays, first_listen, last_listen FROM albums WHERE plays > 0`,
+
+		`CREATE TABLE user_tracks (
+			user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			track_id     INTEGER NOT NULL REFERENCES tracks(id),
+			plays        INTEGER NOT NULL DEFAULT 0,
+			first_listen INTEGER,
+			last_listen  INTEGER,
+			loved_at     INTEGER,
+			PRIMARY KEY (user_id, track_id)
+		) WITHOUT ROWID`,
+		`INSERT INTO user_tracks(user_id, track_id, plays, first_listen, last_listen, loved_at)
+			SELECT 1, id, plays, first_listen, last_listen, loved_at FROM tracks WHERE plays > 0 OR loved_at IS NOT NULL`,
+	}
+	for _, q := range rebuild {
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			return err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	rollback = false
+	return nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -261,7 +611,7 @@ func (s *Store) MarkInterruptedJobs() {
 // DB exposes the raw handle for read queries in sibling packages.
 func (s *Store) DB() *sql.DB { return s.db }
 
-// Location is the time zone used for all calendar based statistics.
+// Location is the server default time zone used when a user has not set one.
 func (s *Store) Location() *time.Location {
 	if loc := s.loc.Load(); loc != nil {
 		return loc
@@ -273,6 +623,18 @@ func (s *Store) SetLocation(loc *time.Location) {
 	if loc != nil {
 		s.loc.Store(loc)
 	}
+}
+
+// UserLocation returns the time zone configured for userID, falling back to
+// the server default.
+func (s *Store) UserLocation(userID int64) *time.Location {
+	var tz string
+	if err := s.db.QueryRow(`SELECT timezone FROM users WHERE id=?`, userID).Scan(&tz); err == nil && tz != "" {
+		if loc, err := time.LoadLocation(tz); err == nil {
+			return loc
+		}
+	}
+	return s.Location()
 }
 
 // Write runs fn inside a serialized write transaction.

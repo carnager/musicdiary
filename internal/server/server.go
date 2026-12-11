@@ -180,10 +180,18 @@ func decodeBody(r *http.Request, v any) error {
 }
 
 // cachedJSON serves a JSON response from cache while the data version is
-// unchanged. Keys include the current date so rolling ranges stay correct.
+// unchanged. Keys include the target user id and current date in their timezone
+// so users never share cached responses and rolling ranges stay correct.
 func (s *Server) cachedJSON(w http.ResponseWriter, r *http.Request, fn func() (any, error)) {
 	ver := s.st.Version()
-	key := r.URL.Path + "?" + r.URL.RawQuery + "@" + time.Now().In(s.st.Location()).Format("2006-01-02")
+	u := targetFrom(r)
+	var uid int64
+	loc := s.st.Location()
+	if u != nil {
+		uid = u.ID
+		loc = s.st.UserLocation(uid)
+	}
+	key := strconv.FormatInt(uid, 10) + ":" + r.URL.Path + "?" + r.URL.RawQuery + "@" + time.Now().In(loc).Format("2006-01-02")
 	s.cacheMu.Lock()
 	c, ok := s.cache[key]
 	s.cacheMu.Unlock()
@@ -219,7 +227,11 @@ type rangeError struct{ error }
 
 func (s *Server) rangeFrom(r *http.Request) (store.Range, error) {
 	q := r.URL.Query()
-	rg, err := s.st.ParseRange(q.Get("period"), q.Get("date"), q.Get("from"), q.Get("to"))
+	var uid int64
+	if u := targetFrom(r); u != nil {
+		uid = u.ID
+	}
+	rg, err := s.st.ParseRange(uid, q.Get("period"), q.Get("date"), q.Get("from"), q.Get("to"))
 	if err != nil {
 		return rg, rangeError{err}
 	}

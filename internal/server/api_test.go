@@ -60,10 +60,10 @@ func TestListensAPIAndArtistTracks(t *testing.T) {
 		{Artist: "Radiohead", Track: "Reckoner", Album: "In Rainbows", ListenedAt: time.Date(2025, 3, 20, 10, 0, 0, 0, time.UTC).Unix()},
 		{Artist: "Portishead", Track: "Glory Box", Album: "Dummy", ListenedAt: time.Date(2025, 3, 10, 10, 0, 0, 0, time.UTC).Unix()},
 	}
-	if _, err := st.AddListens(ctx, ins); err != nil {
+	if _, err := st.AddListens(ctx, 1, ins); err != nil {
 		t.Fatal(err)
 	}
-	res, err := st.Search(ctx, "Radiohead", 5)
+	res, err := st.Search(ctx, 1, "Radiohead", 5)
 	if err != nil || len(res.Artists) == 0 {
 		t.Fatalf("Search: %v", err)
 	}
@@ -127,10 +127,10 @@ func TestInsightsTagsMilestonesAndExportAPI(t *testing.T) {
 		{Artist: "Radiohead", Track: "Reckoner", Album: "In Rainbows", ListenedAt: time.Date(2025, 3, 1, 10, 0, 0, 0, time.UTC).Unix()},
 		{Artist: "Radiohead", Track: "Nude", Album: "In Rainbows", ListenedAt: time.Date(2025, 3, 2, 10, 0, 0, 0, time.UTC).Unix()},
 	}
-	if _, err := st.AddListens(ctx, ins); err != nil {
+	if _, err := st.AddListens(ctx, 1, ins); err != nil {
 		t.Fatal(err)
 	}
-	sr, _ := st.Search(ctx, "Radiohead", 1)
+	sr, _ := st.Search(ctx, 1, "Radiohead", 1)
 	aid := sr.Artists[0].ID
 	st.SaveArtistEnrichment(aid, "", "", "", map[string]any{"genres": []string{"Art Rock"}, "area": "United Kingdom"})
 

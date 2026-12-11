@@ -13,15 +13,19 @@ go build -o musicdiary .
 ./musicdiary -listen :8420 -data /var/lib/musicdiary -tz Europe/Berlin
 ```
 
-On first start an API token is printed. More tokens, the password, API keys,
-the time zone and a public read-only mode are managed under **Settings**.
+On first start an API token is printed. More tokens, passwords, users, API keys,
+time zones and per-user public profiles (`/u/<username>`) are managed under **Settings**.
 
-CLI helpers:
+CLI helpers (pass `-user <name>` to target a specific user):
 
 ```sh
-musicdiary token navidrome        # create a token
-musicdiary password 'secret'      # set web password ("" removes it)
-musicdiary import export.zip      # import a ListenBrainz/Last.fm export file
+musicdiary token navidrome                  # create a token
+musicdiary password 'secret'                # set web password ("" disables in single-user mode)
+musicdiary import export.zip                # import a ListenBrainz/Last.fm export file
+musicdiary user list                        # list users
+musicdiary user add alice 'secret'          # create a user (add --admin for admin role)
+musicdiary user delete alice                # delete a user and their listens
+musicdiary user admin alice on              # grant or revoke admin role
 ```
 
 Environment: `MD_LISTEN`, `MD_DATA`, `MD_TZ`, `MD_USER`, `MD_LASTFM_KEY`, `MD_FANART_KEY`.
@@ -53,7 +57,7 @@ units and `musicdiary.conf`.
 ### Nix
 
 The flake provides the `musicdiary` package, an overlay, and modules for NixOS
-and Home Manager. Pin a release with `github:carnager/musicdiary/v1.1.1`:
+and Home Manager. Pin a release with `github:carnager/musicdiary/v1.2.0`:
 
 ```nix
 # flake.nix
@@ -136,6 +140,7 @@ POST   /api/imports/listenbrainz   {"user","token","listens","loved","incrementa
 POST   /api/imports/file           multipart "file"
 GET    /api/imports                DELETE /api/imports/{id}
 GET|PUT /api/settings, GET|POST|DELETE /api/tokens
+GET|POST /api/users, PUT|DELETE /api/users/{id}   admin user management
 GET    /api/relay                  POST /api/relay/test, /api/relay/retry, DELETE /api/relay/queue
 GET    /img/{artist|album}/{id}    cached artwork (?v=bg for artist backgrounds)
 ```

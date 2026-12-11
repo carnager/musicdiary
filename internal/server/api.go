@@ -77,54 +77,83 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/tracks/{id}/love", s.write(s.handleLove(false)))
 
 	// imports
-	m.HandleFunc("GET /api/imports", s.admin(s.handleJobs))
-	m.HandleFunc("POST /api/imports/lastfm", s.admin(s.handleImportLastFM))
-	m.HandleFunc("POST /api/imports/listenbrainz", s.admin(s.handleImportLB))
-	m.HandleFunc("POST /api/imports/file", s.admin(s.handleImportFile))
-	m.HandleFunc("DELETE /api/imports/{id}", s.admin(s.handleCancelImport))
+	m.HandleFunc("GET /api/imports", s.account(s.handleJobs))
+	m.HandleFunc("POST /api/imports/lastfm", s.account(s.handleImportLastFM))
+	m.HandleFunc("POST /api/imports/listenbrainz", s.account(s.handleImportLB))
+	m.HandleFunc("POST /api/imports/file", s.account(s.handleImportFile))
+	m.HandleFunc("DELETE /api/imports/{id}", s.account(s.handleCancelImport))
 
-	// settings
-	m.HandleFunc("GET /api/settings", s.admin(s.handleSettings))
-	m.HandleFunc("PUT /api/settings", s.admin(s.handleSaveSettings))
-	m.HandleFunc("GET /api/tokens", s.admin(s.handleTokens))
-	m.HandleFunc("POST /api/tokens", s.admin(s.handleCreateToken))
-	m.HandleFunc("DELETE /api/tokens/{token}", s.admin(s.handleDeleteToken))
+	// settings & tokens & relay (per-user; server-wide keys require admin)
+	m.HandleFunc("GET /api/settings", s.account(s.handleSettings))
+	m.HandleFunc("PUT /api/settings", s.account(s.handleSaveSettings))
+	m.HandleFunc("GET /api/tokens", s.account(s.handleTokens))
+	m.HandleFunc("POST /api/tokens", s.account(s.handleCreateToken))
+	m.HandleFunc("DELETE /api/tokens/{token}", s.account(s.handleDeleteToken))
 	m.HandleFunc("GET /api/enrich", s.read(s.handleEnrichStatus))
-	m.HandleFunc("POST /api/enrich/retry", s.admin(s.handleEnrichRetry))
-	m.HandleFunc("GET /api/relay", s.admin(s.handleRelayStatus))
-	m.HandleFunc("POST /api/relay/test", s.admin(s.handleRelayTest))
-	m.HandleFunc("POST /api/relay/retry", s.admin(s.handleRelayRetry))
-	m.HandleFunc("DELETE /api/relay/queue", s.admin(s.handleRelayClear))
+	m.HandleFunc("POST /api/enrich/retry", s.sysAdmin(s.handleEnrichRetry))
+	m.HandleFunc("GET /api/relay", s.account(s.handleRelayStatus))
+	m.HandleFunc("POST /api/relay/test", s.account(s.handleRelayTest))
+	m.HandleFunc("POST /api/relay/retry", s.account(s.handleRelayRetry))
+	m.HandleFunc("DELETE /api/relay/queue", s.account(s.handleRelayClear))
+
+	// user management (admin-only)
+	m.HandleFunc("GET /api/users", s.sysAdmin(s.handleUsers))
+	m.HandleFunc("POST /api/users", s.sysAdmin(s.handleCreateUser))
+	m.HandleFunc("PUT /api/users/{id}", s.sysAdmin(s.handleUpdateUser))
+	m.HandleFunc("DELETE /api/users/{id}", s.sysAdmin(s.handleDeleteUser))
 
 	// images
-	m.HandleFunc("GET /img/{kind}/{id}", s.read(s.handleImage))
+	m.HandleFunc("GET /img/{kind}/{id}", s.handleImage)
 
 	s.lbRoutes()
 	m.HandleFunc("GET /", s.serveStatic)
 }
 
-func (s *Server) username() string {
-	if u := s.st.Setting("username"); u != "" {
-		return u
-	}
-	return "me"
-}
-
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	canRead := s.canRead(r)
-	out := map[string]any{
-		"password_set":  s.passwordSet(),
-		"public":        s.isPublic(),
-		"authenticated": s.authed(r),
-		"can_read":      canRead,
+	actor, _ := s.resolveActor(r)
+	target, _, _ := s.resolveReadTarget(r, actor)
+	multiUser := s.st.UserCount() > 1
+
+	pwSet := true
+	if actor != nil {
+		pwSet = actor.PasswordSet()
+	} else if !multiUser {
+		if def, err := s.st.DefaultUser(); err == nil {
+			pwSet = def.PasswordSet()
+		}
 	}
-	if canRead {
-		n, _ := s.st.ListenCount(r.Context())
-		out["username"] = s.username()
+
+	out := map[string]any{
+		"password_set":  pwSet,
+		"multi_user":    multiUser,
+		"authenticated": actor != nil,
+		"can_read":      target != nil,
+	}
+	if actor != nil {
+		n, _ := s.st.ListenCount(r.Context(), actor.ID)
+		out["username"] = actor.Username
+		out["is_admin"] = actor.IsAdmin
+		out["public"] = actor.Public
 		out["version"] = s.version
 		out["listens"] = n
-		out["timezone"] = s.st.Location().String()
+		out["timezone"] = s.st.UserLocation(actor.ID).String()
+	} else if target != nil {
+		n, _ := s.st.ListenCount(r.Context(), target.ID)
+		out["public"] = true
+		out["username"] = target.Username
+		out["version"] = s.version
+		out["listens"] = n
+		out["timezone"] = s.st.UserLocation(target.ID).String()
+	}
+	if strings.TrimSpace(r.URL.Query().Get("user")) != "" && target != nil {
+		n, _ := s.st.ListenCount(r.Context(), target.ID)
+		out["viewing"] = map[string]any{
+			"username": target.Username,
+			"public":   target.Public,
+			"listens":  n,
+			"timezone": s.st.UserLocation(target.ID).String(),
+		}
 	}
 	writeJSON(w, 200, out)
 }
@@ -132,15 +161,17 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 // ---- listens ---------------------------------------------------------------
 
 func (s *Server) handleListens(w http.ResponseWriter, r *http.Request) {
-	after := qInt(r, "after", 0)
-	afterID := qInt(r, "after_id", 0)
-	before := qInt(r, "before", 0)
-	beforeID := qInt(r, "before_id", 0)
+	u := targetFrom(r)
 	limit := int(qInt(r, "limit", 50))
 	if limit < 1 || limit > 1000 {
 		limit = 50
 	}
+	before := qInt(r, "before", 0)
+	beforeID := qInt(r, "before_id", 0)
+	after := qInt(r, "after", 0)
+	afterID := qInt(r, "after_id", 0)
 	q := store.ListenQuery{
+		UserID:   u.ID,
 		ArtistID: qInt(r, "artist_id", 0),
 		AlbumID:  qInt(r, "album_id", 0),
 		TrackID:  qInt(r, "track_id", 0),
@@ -168,7 +199,7 @@ func (s *Server) handleListens(w http.ResponseWriter, r *http.Request) {
 			q.Max = before
 		}
 	}
-	loc := s.st.Location()
+	loc := s.st.UserLocation(u.ID)
 	if from := strings.TrimSpace(r.URL.Query().Get("from")); from != "" {
 		t, err := time.ParseInLocation("2006-01-02", from, loc)
 		if err != nil {
@@ -193,7 +224,7 @@ func (s *Server) handleListens(w http.ResponseWriter, r *http.Request) {
 
 	out := map[string]any{}
 	if q.ArtistID > 0 {
-		a, err := s.st.Artist(r.Context(), q.ArtistID)
+		a, err := s.st.Artist(r.Context(), u.ID, q.ArtistID)
 		if err != nil {
 			serverError(w, err)
 			return
@@ -202,7 +233,7 @@ func (s *Server) handleListens(w http.ResponseWriter, r *http.Request) {
 		out["artist"] = a
 	}
 	if q.AlbumID > 0 {
-		al, err := s.st.Album(r.Context(), q.AlbumID)
+		al, err := s.st.Album(r.Context(), u.ID, q.AlbumID)
 		if err != nil {
 			serverError(w, err)
 			return
@@ -211,7 +242,7 @@ func (s *Server) handleListens(w http.ResponseWriter, r *http.Request) {
 		out["album"] = al
 	}
 	if q.TrackID > 0 {
-		tr, err := s.st.Track(r.Context(), q.TrackID)
+		tr, err := s.st.Track(r.Context(), u.ID, q.TrackID)
 		if err != nil {
 			serverError(w, err)
 			return
@@ -240,6 +271,7 @@ func (s *Server) handleListens(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAddListens(w http.ResponseWriter, r *http.Request) {
+	u := actorFrom(r)
 	body, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
 	if err != nil {
 		apiError(w, 400, "bad body")
@@ -264,28 +296,29 @@ func (s *Server) handleAddListens(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	n, err := s.st.AddListens(r.Context(), ins)
+	n, err := s.st.AddListens(r.Context(), u.ID, ins)
 	if err != nil {
 		serverError(w, err)
 		return
 	}
-	s.st.SettleNowPlaying(r.Context(), ins)
+	s.st.SettleNowPlaying(r.Context(), u.ID, ins)
 	rl := make([]relay.Listen, len(ins))
 	for i, in := range ins {
 		rl[i] = relay.FromInput(in)
 	}
-	s.rel.Enqueue(r.Context(), rl)
+	s.rel.Enqueue(r.Context(), u.ID, rl)
 	s.enr.Wake()
 	writeJSON(w, 200, map[string]any{"accepted": n, "duplicates": len(ins) - n})
 }
 
 func (s *Server) handleDeleteListen(w http.ResponseWriter, r *http.Request) {
+	u := actorFrom(r)
 	id, ok := pathID(r)
 	if !ok {
 		apiError(w, 400, "bad id")
 		return
 	}
-	found, err := s.st.DeleteListen(r.Context(), id)
+	found, err := s.st.DeleteListen(r.Context(), u.ID, id)
 	if err != nil {
 		serverError(w, err)
 		return
@@ -298,7 +331,8 @@ func (s *Server) handleDeleteListen(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleNowPlaying(w http.ResponseWriter, r *http.Request) {
-	np, err := s.st.NowPlaying(r.Context())
+	u := targetFrom(r)
+	np, err := s.st.NowPlaying(r.Context(), u.ID)
 	if err != nil {
 		serverError(w, err)
 		return
@@ -307,32 +341,35 @@ func (s *Server) handleNowPlaying(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSetNowPlaying(w http.ResponseWriter, r *http.Request) {
+	u := actorFrom(r)
 	var in store.ListenInput
 	if err := decodeBody(r, &in); err != nil {
 		apiError(w, 400, "invalid JSON")
 		return
 	}
-	if err := s.st.SetNowPlaying(r.Context(), in); err != nil {
+	if err := s.st.SetNowPlaying(r.Context(), u.ID, in); err != nil {
 		apiError(w, 400, err.Error())
 		return
 	}
-	s.rel.NowPlaying(relay.FromInput(in).TrackMetadata)
+	s.rel.NowPlaying(u.ID, relay.FromInput(in).TrackMetadata)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
 // ---- stats -----------------------------------------------------------------
 
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
+	u := targetFrom(r)
 	s.cachedJSON(w, r, func() (any, error) {
 		rg, err := s.rangeFrom(r)
 		if err != nil {
 			return nil, err
 		}
-		return s.st.Overview(r.Context(), rg)
+		return s.st.Overview(r.Context(), u.ID, rg)
 	})
 }
 
 func (s *Server) handleTop(w http.ResponseWriter, r *http.Request) {
+	u := targetFrom(r)
 	kind := r.PathValue("kind")
 	if kind != "artists" && kind != "albums" && kind != "tracks" {
 		apiError(w, 404, "kind must be artists, albums or tracks")
@@ -351,11 +388,12 @@ func (s *Server) handleTop(w http.ResponseWriter, r *http.Request) {
 		if offset < 0 {
 			offset = 0
 		}
-		return s.st.Top(r.Context(), kind, rg, limit, offset)
+		return s.st.Top(r.Context(), u.ID, kind, rg, limit, offset)
 	})
 }
 
 func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
+	u := targetFrom(r)
 	s.cachedJSON(w, r, func() (any, error) {
 		rg, err := s.rangeFrom(r)
 		if err != nil {
@@ -367,7 +405,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		default:
 			return nil, rangeError{fmt.Errorf("bad unit")}
 		}
-		tl, err := s.st.Timeline(r.Context(), rg, unit, "", 0)
+		tl, err := s.st.Timeline(r.Context(), u.ID, rg, unit, "", 0)
 		if errors.Is(err, store.ErrRangeTooLarge) {
 			return nil, rangeError{err}
 		}
@@ -376,16 +414,18 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleClock(w http.ResponseWriter, r *http.Request) {
+	u := targetFrom(r)
 	s.cachedJSON(w, r, func() (any, error) {
 		rg, err := s.rangeFrom(r)
 		if err != nil {
 			return nil, err
 		}
-		return s.st.Clock(r.Context(), rg)
+		return s.st.Clock(r.Context(), u.ID, rg)
 	})
 }
 
 func (s *Server) handleDiscoveries(w http.ResponseWriter, r *http.Request) {
+	u := targetFrom(r)
 	s.cachedJSON(w, r, func() (any, error) {
 		rg, err := s.rangeFrom(r)
 		if err != nil {
@@ -395,7 +435,7 @@ func (s *Server) handleDiscoveries(w http.ResponseWriter, r *http.Request) {
 		if limit < 1 || limit > 200 {
 			limit = 24
 		}
-		d, err := s.st.Discoveries(r.Context(), rg, limit)
+		d, err := s.st.Discoveries(r.Context(), u.ID, rg, limit)
 		if errors.Is(err, store.ErrRangeTooLarge) {
 			return nil, rangeError{err}
 		}
@@ -409,7 +449,11 @@ func (s *Server) rangeFromDefault(r *http.Request, def string) (store.Range, err
 	if period == "" {
 		period = def
 	}
-	rg, err := s.st.ParseRange(period, q.Get("date"), q.Get("from"), q.Get("to"))
+	var uid int64
+	if u := targetFrom(r); u != nil {
+		uid = u.ID
+	}
+	rg, err := s.st.ParseRange(uid, period, q.Get("date"), q.Get("from"), q.Get("to"))
 	if err != nil {
 		return rg, rangeError{err}
 	}
@@ -429,22 +473,25 @@ func (s *Server) entityRangeFrom(r *http.Request) (*store.Range, error) {
 }
 
 func (s *Server) handleInsights(w http.ResponseWriter, r *http.Request) {
+	u := targetFrom(r)
 	s.cachedJSON(w, r, func() (any, error) {
 		rg, err := s.rangeFromDefault(r, "all")
 		if err != nil {
 			return nil, err
 		}
-		return s.st.Insights(r.Context(), rg)
+		return s.st.Insights(r.Context(), u.ID, rg)
 	})
 }
 
 func (s *Server) handleMilestones(w http.ResponseWriter, r *http.Request) {
+	u := targetFrom(r)
 	s.cachedJSON(w, r, func() (any, error) {
-		return s.st.Milestones(r.Context())
+		return s.st.Milestones(r.Context(), u.ID)
 	})
 }
 
 func (s *Server) handleTag(w http.ResponseWriter, r *http.Request) {
+	u := targetFrom(r)
 	tag := strings.TrimSpace(r.PathValue("tag"))
 	if tag == "" {
 		apiError(w, 400, "missing tag")
@@ -459,11 +506,12 @@ func (s *Server) handleTag(w http.ResponseWriter, r *http.Request) {
 		if limit < 1 || limit > 200 {
 			limit = 30
 		}
-		return s.st.TagDetail(r.Context(), tag, rg, limit)
+		return s.st.TagDetail(r.Context(), u.ID, tag, rg, limit)
 	})
 }
 
 func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
+	u := targetFrom(r)
 	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
 	if format == "" {
 		format = "jsonl"
@@ -473,6 +521,7 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := store.ListenQuery{
+		UserID:   u.ID,
 		ArtistID: qInt(r, "artist_id", 0),
 		AlbumID:  qInt(r, "album_id", 0),
 		TrackID:  qInt(r, "track_id", 0),
@@ -485,7 +534,7 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "order must be asc or desc")
 		return
 	}
-	loc := s.st.Location()
+	loc := s.st.UserLocation(u.ID)
 	if from := strings.TrimSpace(r.URL.Query().Get("from")); from != "" {
 		t, err := time.ParseInLocation("2006-01-02", from, loc)
 		if err != nil {
@@ -579,28 +628,28 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 
 // ---- artists, albums, tracks ----------------------------------------------
 
-func (s *Server) entityExtras(ctx context.Context, col string, id int64, rg *store.Range) map[string]any {
+func (s *Server) entityExtras(ctx context.Context, userID int64, col string, id int64, rg *store.Range) map[string]any {
 	out := map[string]any{}
 	if rg != nil {
 		out["range"] = rg
-		if es, err := s.st.EntityPeriodStats(ctx, col, id, *rg); err == nil {
+		if es, err := s.st.EntityPeriodStats(ctx, userID, col, id, *rg); err == nil {
 			out["stats"] = es
 		}
-		if tl, err := s.st.Timeline(ctx, *rg, "", col, id); err == nil {
+		if tl, err := s.st.Timeline(ctx, userID, *rg, "", col, id); err == nil {
 			out["timeline"] = tl
 		}
 	} else {
 		out["range"] = store.Range{Period: "all", Label: "All time"}
-		if es, err := s.st.EntityStats(ctx, col, id); err == nil {
+		if es, err := s.st.EntityStats(ctx, userID, col, id); err == nil {
 			out["stats"] = es
 		}
-		if erg, err := s.st.EntityRange(col, id); err == nil {
-			if tl, err := s.st.Timeline(ctx, erg, "", col, id); err == nil {
+		if erg, err := s.st.EntityRange(userID, col, id); err == nil {
+			if tl, err := s.st.Timeline(ctx, userID, erg, "", col, id); err == nil {
 				out["timeline"] = tl
 			}
 		}
 	}
-	q := store.ListenQuery{Limit: 20}
+	q := store.ListenQuery{UserID: userID, Limit: 20}
 	if rg != nil {
 		q.Min, q.Max = rg.From, rg.To
 	}
@@ -619,6 +668,7 @@ func (s *Server) entityExtras(ctx context.Context, col string, id int64, rg *sto
 }
 
 func (s *Server) handleArtist(w http.ResponseWriter, r *http.Request) {
+	u := targetFrom(r)
 	id, ok := pathID(r)
 	if !ok {
 		apiError(w, 400, "bad id")
@@ -629,27 +679,27 @@ func (s *Server) handleArtist(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		a, err := s.st.Artist(r.Context(), id)
+		a, err := s.st.Artist(r.Context(), u.ID, id)
 		if err != nil {
 			return nil, err
 		}
 		if _, enriched, _ := s.st.ArtistTarget(id); !enriched {
 			s.enr.Request("artist", id)
 		}
-		out := s.entityExtras(r.Context(), "artist_id", id, rg)
+		out := s.entityExtras(r.Context(), u.ID, "artist_id", id, rg)
 		out["artist"] = a
 		if rg != nil {
-			out["albums"], _ = s.st.ArtistAlbumsInRange(r.Context(), id, *rg)
-			tracks, tracksTotal, _ := s.st.ArtistTracksInRange(r.Context(), id, *rg, 50, 0)
+			out["albums"], _ = s.st.ArtistAlbumsInRange(r.Context(), u.ID, id, *rg)
+			tracks, tracksTotal, _ := s.st.ArtistTracksInRange(r.Context(), u.ID, id, *rg, 50, 0)
 			out["tracks"] = tracks
 			out["tracks_total"] = tracksTotal
 		} else {
-			out["albums"], _ = s.st.ArtistAlbums(r.Context(), id)
-			tracks, tracksTotal, _ := s.st.ArtistTracks(r.Context(), id, 50, 0)
+			out["albums"], _ = s.st.ArtistAlbums(r.Context(), u.ID, id)
+			tracks, tracksTotal, _ := s.st.ArtistTracks(r.Context(), u.ID, id, 50, 0)
 			out["tracks"] = tracks
 			out["tracks_total"] = tracksTotal
 		}
-		out["collaborators"], _ = s.st.ArtistCollaborators(r.Context(), id, rg, 12)
+		out["collaborators"], _ = s.st.ArtistCollaborators(r.Context(), u.ID, id, rg, 12)
 		_, err = os.Stat(s.enr.ImagePath("artist", id, "bg"))
 		out["has_background"] = err == nil
 		return out, nil
@@ -657,6 +707,7 @@ func (s *Server) handleArtist(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleArtistTracks(w http.ResponseWriter, r *http.Request) {
+	u := targetFrom(r)
 	id, ok := pathID(r)
 	if !ok {
 		apiError(w, 400, "bad id")
@@ -667,7 +718,7 @@ func (s *Server) handleArtistTracks(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		if _, err := s.st.Artist(r.Context(), id); err != nil {
+		if _, err := s.st.Artist(r.Context(), u.ID, id); err != nil {
 			return nil, err
 		}
 		limit := int(qInt(r, "limit", 50))
@@ -681,9 +732,9 @@ func (s *Server) handleArtistTracks(w http.ResponseWriter, r *http.Request) {
 		var ts []store.Track
 		var total int64
 		if rg != nil {
-			ts, total, err = s.st.ArtistTracksInRange(r.Context(), id, *rg, limit, offset)
+			ts, total, err = s.st.ArtistTracksInRange(r.Context(), u.ID, id, *rg, limit, offset)
 		} else {
-			ts, total, err = s.st.ArtistTracks(r.Context(), id, limit, offset)
+			ts, total, err = s.st.ArtistTracks(r.Context(), u.ID, id, limit, offset)
 		}
 		if err != nil {
 			return nil, err
@@ -693,6 +744,7 @@ func (s *Server) handleArtistTracks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
+	u := targetFrom(r)
 	id, ok := pathID(r)
 	if !ok {
 		apiError(w, 400, "bad id")
@@ -703,25 +755,26 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		a, err := s.st.Album(r.Context(), id)
+		a, err := s.st.Album(r.Context(), u.ID, id)
 		if err != nil {
 			return nil, err
 		}
 		if _, enriched, _ := s.st.AlbumTarget(id); !enriched {
 			s.enr.Request("album", id)
 		}
-		out := s.entityExtras(r.Context(), "album_id", id, rg)
+		out := s.entityExtras(r.Context(), u.ID, "album_id", id, rg)
 		out["album"] = a
 		if rg != nil {
-			out["tracks"], _ = s.st.AlbumTracksInRange(r.Context(), id, *rg)
+			out["tracks"], _ = s.st.AlbumTracksInRange(r.Context(), u.ID, id, *rg)
 		} else {
-			out["tracks"], _ = s.st.AlbumTracks(r.Context(), id)
+			out["tracks"], _ = s.st.AlbumTracks(r.Context(), u.ID, id)
 		}
 		return out, nil
 	})
 }
 
 func (s *Server) handleTrack(w http.ResponseWriter, r *http.Request) {
+	u := targetFrom(r)
 	id, ok := pathID(r)
 	if !ok {
 		apiError(w, 400, "bad id")
@@ -732,11 +785,11 @@ func (s *Server) handleTrack(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		t, err := s.st.Track(r.Context(), id)
+		t, err := s.st.Track(r.Context(), u.ID, id)
 		if err != nil {
 			return nil, err
 		}
-		out := s.entityExtras(r.Context(), "track_id", id, rg)
+		out := s.entityExtras(r.Context(), u.ID, "track_id", id, rg)
 		out["track"] = t
 		return out, nil
 	})
@@ -759,6 +812,7 @@ func (s *Server) handleRefresh(kind string) http.HandlerFunc {
 }
 
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
+	u := targetFrom(r)
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	if q == "" {
 		writeJSON(w, 200, store.SearchResult{Artists: []store.Artist{}, Albums: []store.Album{}, Tracks: []store.Track{}})
@@ -768,7 +822,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	if limit < 1 || limit > 100 {
 		limit = 8
 	}
-	res, err := s.st.Search(r.Context(), q, limit)
+	res, err := s.st.Search(r.Context(), u.ID, q, limit)
 	if err != nil {
 		serverError(w, err)
 		return
@@ -779,6 +833,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 // ---- loved -----------------------------------------------------------------
 
 func (s *Server) handleLoved(w http.ResponseWriter, r *http.Request) {
+	u := targetFrom(r)
 	limit := int(qInt(r, "limit", 50))
 	if limit < 1 || limit > 500 {
 		limit = 50
@@ -787,7 +842,7 @@ func (s *Server) handleLoved(w http.ResponseWriter, r *http.Request) {
 	if offset < 0 {
 		offset = 0
 	}
-	ts, total, err := s.st.Loved(r.Context(), limit, offset)
+	ts, total, err := s.st.Loved(r.Context(), u.ID, limit, offset)
 	if err != nil {
 		serverError(w, err)
 		return
@@ -797,12 +852,13 @@ func (s *Server) handleLoved(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLove(loved bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		u := actorFrom(r)
 		id, ok := pathID(r)
 		if !ok {
 			apiError(w, 400, "bad id")
 			return
 		}
-		if err := s.st.SetLoved(r.Context(), id, loved, 0); err != nil {
+		if err := s.st.SetLoved(r.Context(), u.ID, id, loved, 0); err != nil {
 			serverError(w, err)
 			return
 		}
@@ -813,7 +869,8 @@ func (s *Server) handleLove(loved bool) http.HandlerFunc {
 // ---- imports ---------------------------------------------------------------
 
 func (s *Server) handleJobs(w http.ResponseWriter, r *http.Request) {
-	jobs, err := s.st.Jobs(20)
+	u := actorFrom(r)
+	jobs, err := s.st.Jobs(u.ID, 20)
 	if err != nil {
 		serverError(w, err)
 		return
@@ -843,6 +900,7 @@ func (q importReq) flags() (bool, bool) {
 }
 
 func (s *Server) handleImportLastFM(w http.ResponseWriter, r *http.Request) {
+	u := actorFrom(r)
 	var q importReq
 	if err := decodeBody(r, &q); err != nil {
 		apiError(w, 400, "invalid JSON")
@@ -851,9 +909,9 @@ func (s *Server) handleImportLastFM(w http.ResponseWriter, r *http.Request) {
 	l, v := q.flags()
 	since := q.Since
 	if q.Incremental {
-		since = s.st.LatestListen(r.Context(), "lastfm")
+		since = s.st.LatestListen(r.Context(), u.ID, "lastfm")
 	}
-	id, err := s.imp.StartLastFM(importer.LastFMParams{User: q.User, Since: since, Listens: l, Loved: v})
+	id, err := s.imp.StartLastFM(u.ID, importer.LastFMParams{User: q.User, Since: since, Listens: l, Loved: v})
 	if err != nil {
 		apiError(w, 400, err.Error())
 		return
@@ -862,6 +920,7 @@ func (s *Server) handleImportLastFM(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleImportLB(w http.ResponseWriter, r *http.Request) {
+	u := actorFrom(r)
 	var q importReq
 	if err := decodeBody(r, &q); err != nil {
 		apiError(w, 400, "invalid JSON")
@@ -870,9 +929,9 @@ func (s *Server) handleImportLB(w http.ResponseWriter, r *http.Request) {
 	l, v := q.flags()
 	since := q.Since
 	if q.Incremental {
-		since = s.st.LatestListen(r.Context(), "listenbrainz")
+		since = s.st.LatestListen(r.Context(), u.ID, "listenbrainz")
 	}
-	id, err := s.imp.StartListenBrainz(importer.ListenBrainzParams{User: q.User, Token: q.Token, BaseURL: q.BaseURL, Since: since, Listens: l, Loved: v})
+	id, err := s.imp.StartListenBrainz(u.ID, importer.ListenBrainzParams{User: q.User, Token: q.Token, BaseURL: q.BaseURL, Since: since, Listens: l, Loved: v})
 	if err != nil {
 		apiError(w, 400, err.Error())
 		return
@@ -881,6 +940,7 @@ func (s *Server) handleImportLB(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleImportFile(w http.ResponseWriter, r *http.Request) {
+	u := actorFrom(r)
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<30)
 	mr, err := r.MultipartReader()
 	if err != nil {
@@ -909,7 +969,7 @@ func (s *Server) handleImportFile(w http.ResponseWriter, r *http.Request) {
 			apiError(w, 400, "upload failed: "+err.Error())
 			return
 		}
-		id, err := s.imp.StartFile(f.Name(), filepath.Base(part.FileName()))
+		id, err := s.imp.StartFile(u.ID, f.Name(), filepath.Base(part.FileName()))
 		if err != nil {
 			os.Remove(f.Name())
 			serverError(w, err)
@@ -921,29 +981,68 @@ func (s *Server) handleImportFile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCancelImport(w http.ResponseWriter, r *http.Request) {
+	u := actorFrom(r)
 	id, _ := pathID(r)
-	writeJSON(w, 200, map[string]any{"cancelled": s.imp.Cancel(id)})
+	writeJSON(w, 200, map[string]any{"cancelled": s.imp.Cancel(u.ID, id)})
 }
 
 // ---- settings --------------------------------------------------------------
 
-var settingKeys = []string{"lastfm_key", "fanart_key", "timezone", "public", "wiki_lang", "enrich_disabled", "username", relay.KeyEnabled, relay.KeyURL, relay.KeyToken}
+var serverSettingKeys = []string{"lastfm_key", "fanart_key", "wiki_lang", "enrich_disabled"}
+
+func boolFlag(b bool) string {
+	if b {
+		return "1"
+	}
+	return "0"
+}
 
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	out := map[string]any{}
-	for _, k := range settingKeys {
-		out[k] = s.st.Setting(k)
+	u, err := s.st.UserByID(actorFrom(r).ID)
+	if err != nil {
+		serverError(w, err)
+		return
 	}
-	out["password_set"] = s.passwordSet()
+	out := map[string]any{
+		"username":          u.Username,
+		"timezone":          u.Timezone,
+		"public":            boolFlag(u.Public),
+		"password_set":      u.PasswordSet(),
+		"is_admin":          u.IsAdmin,
+		"multi_user":        s.st.UserCount() > 1,
+		"lastfm_configured": s.st.Setting("lastfm_key") != "",
+		relay.KeyEnabled:    boolFlag(u.RelayEnabled),
+		relay.KeyURL:        u.RelayURL,
+		relay.KeyToken:      u.RelayToken,
+	}
+	if u.IsAdmin {
+		for _, k := range serverSettingKeys {
+			out[k] = s.st.Setting(k)
+		}
+	}
 	writeJSON(w, 200, out)
 }
 
 func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
+	u, err := s.st.UserByID(actorFrom(r).ID)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
 	var body map[string]*string
 	if err := decodeBody(r, &body); err != nil {
 		apiError(w, 400, "invalid JSON")
 		return
+	}
+	// Reject non-admin attempts to modify server-wide settings.
+	if !u.IsAdmin {
+		for _, k := range serverSettingKeys {
+			if v, ok := body[k]; ok && v != nil {
+				apiError(w, 403, "admin access required")
+				return
+			}
+		}
 	}
 	// Validate password change before mutating any settings.
 	if pw, ok := body["password"]; ok && pw != nil {
@@ -951,73 +1050,134 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 			apiError(w, 400, "password is too long")
 			return
 		}
+		if *pw == "" && s.st.UserCount() > 1 {
+			apiError(w, 400, "cannot remove password when multiple users exist")
+			return
+		}
 		if *pw != "" && len(*pw) < 6 {
 			apiError(w, 400, "password must have at least 6 characters")
 			return
 		}
-		if s.passwordSet() {
+		if u.PasswordSet() {
 			cur := body["current_password"]
-			if cur == nil || !checkPassword(s.st.Setting("password_hash"), *cur) {
+			if cur == nil || !checkPassword(u.PasswordHash, *cur) {
 				apiError(w, 403, "current password is incorrect")
 				return
 			}
 		}
 	}
-	for _, k := range settingKeys {
-		v, ok := body[k]
-		if !ok || v == nil {
-			continue
-		}
+	// Validate personal fields before applying.
+	if v, ok := body["timezone"]; ok && v != nil {
 		val := strings.TrimSpace(*v)
-		switch k {
-		case "timezone":
-			if val != "" {
-				loc, err := time.LoadLocation(val)
-				if err != nil {
-					apiError(w, 400, "unknown time zone "+val)
-					return
-				}
-				s.st.SetLocation(loc)
-			}
-		case relay.KeyURL:
-			if val != "" && !validateHTTPURL(val) {
-				apiError(w, 400, "relay URL must be a valid http:// or https:// URL")
+		if val != "" {
+			if _, err := time.LoadLocation(val); err != nil {
+				apiError(w, 400, "unknown time zone "+val)
 				return
 			}
-		case "wiki_lang":
-			val = strings.ToLower(val)
+		}
+	}
+	if v, ok := body[relay.KeyURL]; ok && v != nil {
+		val := strings.TrimSpace(*v)
+		if val != "" && !validateHTTPURL(val) {
+			apiError(w, 400, "relay URL must be a valid http:// or https:// URL")
+			return
+		}
+	}
+	if v, ok := body["username"]; ok && v != nil {
+		val := strings.TrimSpace(*v)
+		if !store.ValidUsername(val) {
+			apiError(w, 400, "invalid username")
+			return
+		}
+	}
+	if u.IsAdmin {
+		if v, ok := body["wiki_lang"]; ok && v != nil {
+			val := strings.ToLower(strings.TrimSpace(*v))
 			if val != "" && !wikiLangRe.MatchString(val) {
 				apiError(w, 400, "invalid Wikipedia language code")
 				return
 			}
-		case "public", "enrich_disabled", relay.KeyEnabled:
-			if val != "1" {
-				val = "0"
-			}
-		case "username":
-			if val == "" || strings.ContainsAny(val, "/ ?#") {
-				apiError(w, 400, "invalid username")
+		}
+	}
+
+	// Apply personal settings.
+	if v, ok := body["username"]; ok && v != nil {
+		if err := s.st.SetUserUsername(u.ID, strings.TrimSpace(*v)); err != nil {
+			if errors.Is(err, store.ErrUserExists) {
+				apiError(w, 409, err.Error())
 				return
 			}
+			apiError(w, 400, err.Error())
+			return
 		}
-		if err := s.st.SetSetting(k, val); err != nil {
+	}
+	if v, ok := body["timezone"]; ok && v != nil {
+		if err := s.st.SetUserTimezone(u.ID, strings.TrimSpace(*v)); err != nil {
 			serverError(w, err)
 			return
 		}
 	}
+	if v, ok := body["public"]; ok && v != nil {
+		if err := s.st.SetUserPublic(u.ID, strings.TrimSpace(*v) == "1"); err != nil {
+			serverError(w, err)
+			return
+		}
+	}
+	var relEn *bool
+	var relURL, relTok *string
+	if v, ok := body[relay.KeyEnabled]; ok && v != nil {
+		b := strings.TrimSpace(*v) == "1"
+		relEn = &b
+	}
+	if v, ok := body[relay.KeyURL]; ok && v != nil {
+		s := strings.TrimSpace(*v)
+		relURL = &s
+	}
+	if v, ok := body[relay.KeyToken]; ok && v != nil {
+		s := strings.TrimSpace(*v)
+		relTok = &s
+	}
+	if relEn != nil || relURL != nil || relTok != nil {
+		if err := s.st.SetUserRelay(u.ID, relEn, relURL, relTok); err != nil {
+			serverError(w, err)
+			return
+		}
+	}
+
+	// Apply server-wide settings (admin only).
+	if u.IsAdmin {
+		for _, k := range serverSettingKeys {
+			v, ok := body[k]
+			if !ok || v == nil {
+				continue
+			}
+			val := strings.TrimSpace(*v)
+			switch k {
+			case "wiki_lang":
+				val = strings.ToLower(val)
+			case "enrich_disabled":
+				if val != "1" {
+					val = "0"
+				}
+			}
+			if err := s.st.SetSetting(k, val); err != nil {
+				serverError(w, err)
+				return
+			}
+		}
+	}
+
 	if pw, ok := body["password"]; ok && pw != nil {
 		hash := ""
 		if *pw != "" {
 			hash = HashPassword(*pw)
 		}
-		if err := s.st.SetSetting("password_hash", hash); err != nil {
+		if err := s.st.SetUserPassword(u.ID, hash); err != nil {
 			serverError(w, err)
 			return
 		}
-		// Invalidate all existing sessions on password change/removal.
-		_ = s.st.ClearSessions()
 		if hash != "" {
-			if err := s.setSession(w, r); err != nil {
+			if err := s.setSession(w, r, u.ID); err != nil {
 				serverError(w, err)
 				return
 			}
@@ -1030,7 +1190,8 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTokens(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	ts, err := s.st.Tokens()
+	u := actorFrom(r)
+	ts, err := s.st.Tokens(u.ID)
 	if err != nil {
 		serverError(w, err)
 		return
@@ -1039,6 +1200,7 @@ func (s *Server) handleTokens(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
+	u := actorFrom(r)
 	var body struct {
 		Name string `json:"name"`
 	}
@@ -1046,7 +1208,7 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 	if body.Name == "" {
 		body.Name = "client"
 	}
-	tok, err := s.st.CreateToken(body.Name)
+	tok, err := s.st.CreateToken(u.ID, body.Name)
 	if err != nil {
 		serverError(w, err)
 		return
@@ -1055,7 +1217,8 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteToken(w http.ResponseWriter, r *http.Request) {
-	if err := s.st.DeleteToken(r.PathValue("token")); err != nil {
+	u := actorFrom(r)
+	if err := s.st.DeleteToken(u.ID, r.PathValue("token")); err != nil {
 		serverError(w, err)
 		return
 	}
@@ -1063,8 +1226,9 @@ func (s *Server) handleDeleteToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleEnrichStatus(w http.ResponseWriter, r *http.Request) {
+	actor := actorFrom(r)
 	worker := s.enr.Status()
-	if !s.authed(r) {
+	if actor == nil || !actor.IsAdmin {
 		delete(worker, "error")
 	}
 	writeJSON(w, 200, map[string]any{"counts": s.st.EnrichStatus(), "worker": worker})
@@ -1081,11 +1245,17 @@ func (s *Server) handleEnrichRetry(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRelayStatus(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, s.rel.Status(r.Context()))
+	u := actorFrom(r)
+	writeJSON(w, 200, s.rel.Status(r.Context(), u.ID))
 }
 
-// handleRelayTest checks a token, taken from the body or the saved settings.
+// handleRelayTest checks a token, taken from the body or the user's saved settings.
 func (s *Server) handleRelayTest(w http.ResponseWriter, r *http.Request) {
+	u, err := s.st.UserByID(actorFrom(r).ID)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
 	var body struct {
 		URL   *string `json:"url"`
 		Token *string `json:"token"`
@@ -1094,16 +1264,16 @@ func (s *Server) handleRelayTest(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "invalid JSON")
 		return
 	}
-	savedURL := s.st.Setting(relay.KeyURL)
-	u, tok := savedURL, s.st.Setting(relay.KeyToken)
+	savedURL := u.RelayURL
+	targetURL, tok := savedURL, u.RelayToken
 	if body.URL != nil {
-		u = strings.TrimSpace(*body.URL)
-		if u != "" && !validateHTTPURL(u) {
+		targetURL = strings.TrimSpace(*body.URL)
+		if targetURL != "" && !validateHTTPURL(targetURL) {
 			apiError(w, 400, "relay URL must be a valid http:// or https:// URL")
 			return
 		}
 		// Never forward the saved relay token to a different server URL.
-		if body.Token == nil && normalizeRelayURL(u) != normalizeRelayURL(savedURL) {
+		if body.Token == nil && normalizeRelayURL(targetURL) != normalizeRelayURL(savedURL) {
 			apiError(w, 400, "token is required when testing a different server URL")
 			return
 		}
@@ -1117,7 +1287,7 @@ func (s *Server) handleRelayTest(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	user, err := s.rel.Validate(ctx, u, tok)
+	user, err := s.rel.Validate(ctx, targetURL, tok)
 	if err != nil {
 		apiError(w, 400, err.Error())
 		return
@@ -1126,7 +1296,8 @@ func (s *Server) handleRelayTest(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRelayRetry(w http.ResponseWriter, r *http.Request) {
-	if err := s.rel.Retry(r.Context()); err != nil {
+	u := actorFrom(r)
+	if err := s.rel.Retry(r.Context(), u.ID); err != nil {
 		serverError(w, err)
 		return
 	}
@@ -1134,7 +1305,131 @@ func (s *Server) handleRelayRetry(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRelayClear(w http.ResponseWriter, r *http.Request) {
-	if err := s.st.ClearRelay(r.Context()); err != nil {
+	u := actorFrom(r)
+	if err := s.st.ClearRelay(r.Context(), u.ID); err != nil {
+		serverError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// ---- user management (admin only) ------------------------------------------
+
+func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	users, err := s.st.Users()
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"users": users})
+}
+
+func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
+	admin := actorFrom(r)
+	if !admin.PasswordSet() {
+		apiError(w, 400, "set a password on your admin account before adding users")
+		return
+	}
+	var body struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+		IsAdmin  bool   `json:"is_admin"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		apiError(w, 400, "invalid JSON")
+		return
+	}
+	body.Username = strings.TrimSpace(body.Username)
+	if !store.ValidUsername(body.Username) {
+		apiError(w, 400, "invalid username")
+		return
+	}
+	if len(body.Password) < 6 {
+		apiError(w, 400, "password must have at least 6 characters")
+		return
+	}
+	if len(body.Password) > maxPasswordLen {
+		apiError(w, 400, "password is too long")
+		return
+	}
+	u, err := s.st.CreateUser(body.Username, HashPassword(body.Password), body.IsAdmin)
+	if err != nil {
+		if errors.Is(err, store.ErrUserExists) {
+			apiError(w, 409, err.Error())
+			return
+		}
+		apiError(w, 400, err.Error())
+		return
+	}
+	_, _ = s.st.CreateToken(u.ID, "default")
+	writeJSON(w, 201, map[string]any{"user": u})
+}
+
+func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		apiError(w, 400, "bad id")
+		return
+	}
+	var body struct {
+		Password *string `json:"password"`
+		IsAdmin  *bool   `json:"is_admin"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		apiError(w, 400, "invalid JSON")
+		return
+	}
+	if body.Password != nil {
+		if len(*body.Password) < 6 {
+			apiError(w, 400, "password must have at least 6 characters")
+			return
+		}
+		if len(*body.Password) > maxPasswordLen {
+			apiError(w, 400, "password is too long")
+			return
+		}
+	}
+	if body.IsAdmin != nil {
+		if err := s.st.SetUserAdmin(id, *body.IsAdmin); err != nil {
+			if errors.Is(err, store.ErrLastAdmin) {
+				apiError(w, 400, err.Error())
+				return
+			}
+			serverError(w, err)
+			return
+		}
+	}
+	if body.Password != nil {
+		if err := s.st.SetUserPassword(id, HashPassword(*body.Password)); err != nil {
+			serverError(w, err)
+			return
+		}
+	}
+	u, err := s.st.UserByID(id)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"user": u})
+}
+
+func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
+	admin := actorFrom(r)
+	id, ok := pathID(r)
+	if !ok {
+		apiError(w, 400, "bad id")
+		return
+	}
+	if id == admin.ID {
+		apiError(w, 400, "cannot delete your own account")
+		return
+	}
+	if err := s.st.DeleteUser(r.Context(), id); err != nil {
+		if errors.Is(err, store.ErrLastAdmin) {
+			apiError(w, 400, err.Error())
+			return
+		}
 		serverError(w, err)
 		return
 	}

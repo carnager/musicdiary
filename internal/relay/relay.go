@@ -29,21 +29,25 @@ const (
 	batchSize  = 100
 )
 
-// Settings keys.
+// Settings keys (used in API JSON payloads).
 const (
 	KeyEnabled = "relay_enabled"
 	KeyURL     = "relay_url"
 	KeyToken   = "relay_token"
 )
 
+type userStatus struct {
+	lastErr  string
+	lastSent int64
+}
+
 type Relay struct {
 	st     *store.Store
 	client *http.Client
 	wake   chan struct{}
 
-	mu       sync.Mutex
-	lastErr  string
-	lastSent int64
+	mu     sync.Mutex
+	status map[int64]*userStatus
 }
 
 func New(st *store.Store) *Relay {
@@ -59,20 +63,26 @@ func New(st *store.Store) *Relay {
 			return nil
 		},
 	}
-	return &Relay{st: st, client: hc, wake: make(chan struct{}, 1)}
+	return &Relay{st: st, client: hc, wake: make(chan struct{}, 1), status: map[int64]*userStatus{}}
 }
 
-// Enabled reports whether relaying is switched on and has a token.
-func (r *Relay) Enabled() bool {
-	return r.st.Setting(KeyEnabled) == "1" && r.st.Setting(KeyToken) != ""
-}
-
-func (r *Relay) base() string {
-	u := strings.TrimRight(strings.TrimSpace(r.st.Setting(KeyURL)), "/")
-	if u == "" {
-		u = DefaultURL
+func (r *Relay) userConfig(userID int64) (enabled bool, base, token string) {
+	u, err := r.st.UserByID(userID)
+	if err != nil {
+		return false, "", ""
 	}
-	return strings.TrimSuffix(u, "/1")
+	base = strings.TrimRight(strings.TrimSpace(u.RelayURL), "/")
+	if base == "" {
+		base = DefaultURL
+	}
+	base = strings.TrimSuffix(base, "/1")
+	return u.RelayEnabled && u.RelayToken != "", base, u.RelayToken
+}
+
+// Enabled reports whether relaying is switched on and has a token for userID.
+func (r *Relay) Enabled(userID int64) bool {
+	ok, _, _ := r.userConfig(userID)
+	return ok
 }
 
 // Wake makes the worker look at the queue now.
@@ -89,9 +99,9 @@ type Listen struct {
 	TrackMetadata json.RawMessage `json:"track_metadata"`
 }
 
-// Enqueue queues listens for forwarding, if the relay is enabled.
-func (r *Relay) Enqueue(ctx context.Context, ls []Listen) {
-	if !r.Enabled() || len(ls) == 0 {
+// Enqueue queues listens for forwarding for userID, if relaying is enabled.
+func (r *Relay) Enqueue(ctx context.Context, userID int64, ls []Listen) {
+	if !r.Enabled(userID) || len(ls) == 0 {
 		return
 	}
 	ps := make([][]byte, 0, len(ls))
@@ -101,34 +111,34 @@ func (r *Relay) Enqueue(ctx context.Context, ls []Listen) {
 			ps = append(ps, b)
 		}
 	}
-	if err := r.st.EnqueueRelay(ctx, ps); err != nil {
+	if err := r.st.EnqueueRelay(ctx, userID, ps); err != nil {
 		log.Printf("relay: queue: %v", err)
 		return
 	}
 	r.Wake()
 }
 
-// NowPlaying forwards a playing-now update in the background.
-func (r *Relay) NowPlaying(trackMetadata json.RawMessage) {
-	if !r.Enabled() {
+// NowPlaying forwards a playing-now update for userID in the background.
+func (r *Relay) NowPlaying(userID int64, trackMetadata json.RawMessage) {
+	ok, base, token := r.userConfig(userID)
+	if !ok {
 		return
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if _, err := r.submit(ctx, "playing_now", []json.RawMessage{mustJSON(Listen{TrackMetadata: trackMetadata})}); err != nil {
-			log.Printf("relay: playing now: %v", err)
+		if _, err := r.submit(ctx, base, token, "playing_now", []json.RawMessage{mustJSON(Listen{TrackMetadata: trackMetadata})}); err != nil {
+			log.Printf("relay: playing now (user %d): %v", userID, err)
 		}
 	}()
 }
 
-// Run processes the queue until ctx ends.
+// Run processes the queue for all users until ctx ends.
 func (r *Relay) Run(ctx context.Context) {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for {
-		for r.Enabled() && r.flush(ctx) {
-		}
+		r.flushAll(ctx)
 		select {
 		case <-ctx.Done():
 			return
@@ -138,9 +148,24 @@ func (r *Relay) Run(ctx context.Context) {
 	}
 }
 
-// flush sends one batch; it reports whether another batch may be due.
-func (r *Relay) flush(ctx context.Context) bool {
-	items, err := r.st.DueRelay(ctx, batchSize)
+func (r *Relay) flushAll(ctx context.Context) {
+	uids, err := r.st.DueRelayUsers(ctx)
+	if err != nil {
+		return
+	}
+	for _, uid := range uids {
+		for ctx.Err() == nil && r.flushUser(ctx, uid) {
+		}
+	}
+}
+
+// flushUser sends one batch for userID; reports whether another batch may be due.
+func (r *Relay) flushUser(ctx context.Context, userID int64) bool {
+	ok, base, token := r.userConfig(userID)
+	if !ok {
+		return false
+	}
+	items, err := r.st.DueRelay(ctx, userID, batchSize)
 	if err != nil || len(items) == 0 {
 		return false
 	}
@@ -154,16 +179,16 @@ func (r *Relay) flush(ctx context.Context) bool {
 	if len(items) == 1 {
 		typ = "single"
 	}
-	code, err := r.submit(ctx, typ, payload)
+	code, err := r.submit(ctx, base, token, typ, payload)
 	switch {
 	case err == nil:
 		r.st.RelayDone(ctx, ids)
-		r.setStatus("", time.Now().Unix())
+		r.setStatus(userID, "", time.Now().Unix())
 		return len(items) == batchSize
 	case code == 400 && len(items) > 1:
 		// One bad listen spoils the batch: send them one by one.
 		for i, p := range payload {
-			c, err := r.submit(ctx, "single", []json.RawMessage{p})
+			c, err := r.submit(ctx, base, token, "single", []json.RawMessage{p})
 			if err == nil || c == 400 {
 				if err != nil {
 					log.Printf("relay: dropping listen rejected by server: %v: %s", err, p)
@@ -171,52 +196,63 @@ func (r *Relay) flush(ctx context.Context) bool {
 				r.st.RelayDone(ctx, ids[i:i+1])
 				continue
 			}
-			r.fail(ctx, ids[i:], items[i].Attempts, err)
+			r.fail(ctx, userID, ids[i:], items[i].Attempts, err)
 			return false
 		}
-		r.setStatus("", time.Now().Unix())
+		r.setStatus(userID, "", time.Now().Unix())
 		return true
 	case code == 400:
 		log.Printf("relay: dropping listen rejected by server: %v: %s", err, payload[0])
 		r.st.RelayDone(ctx, ids)
-		r.setStatus(err.Error(), 0)
+		r.setStatus(userID, err.Error(), 0)
 		return true
 	default:
-		r.fail(ctx, ids, items[0].Attempts, err)
+		r.fail(ctx, userID, ids, items[0].Attempts, err)
 		return false
 	}
 }
 
-func (r *Relay) fail(ctx context.Context, ids []int64, attempts int, err error) {
+func (r *Relay) fail(ctx context.Context, userID int64, ids []int64, attempts int, err error) {
 	// 1, 2, 4 … minutes, at most 1 hour
 	d := time.Minute << min(attempts, 6)
 	if d > time.Hour {
 		d = time.Hour
 	}
-	log.Printf("relay: %v (retrying %d listens in %s)", err, len(ids), d)
+	log.Printf("relay (user %d): %v (retrying %d listens in %s)", userID, err, len(ids), d)
 	r.st.RelayRetry(ctx, ids, time.Now().Add(d))
-	r.setStatus(err.Error(), 0)
+	r.setStatus(userID, err.Error(), 0)
 }
 
-func (r *Relay) setStatus(e string, sent int64) {
+func (r *Relay) setStatus(userID int64, e string, sent int64) {
 	r.mu.Lock()
-	r.lastErr = e
+	st := r.status[userID]
+	if st == nil {
+		st = &userStatus{}
+		r.status[userID] = st
+	}
+	st.lastErr = e
 	if sent > 0 {
-		r.lastSent = sent
+		st.lastSent = sent
 	}
 	r.mu.Unlock()
 }
 
-// Status is shown in the settings.
-func (r *Relay) Status(ctx context.Context) map[string]any {
+// Status is shown in the user's settings.
+func (r *Relay) Status(ctx context.Context, userID int64) map[string]any {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	return map[string]any{"enabled": r.Enabled(), "pending": r.st.RelayPending(ctx), "error": r.lastErr, "last_sent": r.lastSent}
+	st := r.status[userID]
+	var lastErr string
+	var lastSent int64
+	if st != nil {
+		lastErr, lastSent = st.lastErr, st.lastSent
+	}
+	r.mu.Unlock()
+	return map[string]any{"enabled": r.Enabled(userID), "pending": r.st.RelayPending(ctx, userID), "error": lastErr, "last_sent": lastSent}
 }
 
-// Retry makes all queued listens due now.
-func (r *Relay) Retry(ctx context.Context) error {
-	if err := r.st.ResetRelayBackoff(ctx); err != nil {
+// Retry makes all queued listens for userID due now.
+func (r *Relay) Retry(ctx context.Context, userID int64) error {
+	if err := r.st.ResetRelayBackoff(ctx, userID); err != nil {
 		return err
 	}
 	r.Wake()
@@ -265,8 +301,7 @@ func (r *Relay) Validate(ctx context.Context, base, token string) (string, error
 	return v.UserName, nil
 }
 
-func (r *Relay) submit(ctx context.Context, typ string, payload []json.RawMessage) (int, error) {
-	base := r.base()
+func (r *Relay) submit(ctx context.Context, base, token, typ string, payload []json.RawMessage) (int, error) {
 	if pu, err := url.Parse(base); err != nil || (pu.Scheme != "http" && pu.Scheme != "https") || pu.Host == "" {
 		return 0, errors.New("relay URL must be a valid http:// or https:// URL")
 	}
@@ -275,7 +310,7 @@ func (r *Relay) submit(ctx context.Context, typ string, payload []json.RawMessag
 	if err != nil {
 		return 0, err
 	}
-	req.Header.Set("Authorization", "Token "+r.st.Setting(KeyToken))
+	req.Header.Set("Authorization", "Token "+token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", userAgent)
 	resp, err := r.client.Do(req)

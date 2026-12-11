@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"musicdiary/internal/relay"
 	"musicdiary/internal/store"
 )
 
@@ -37,7 +36,7 @@ func loginSession(t *testing.T, srv *Server, pw string) *http.Cookie {
 
 func TestCSRFProtectionAndTokenBypassBlocked(t *testing.T) {
 	srv, st := newTestServer(t)
-	tok, err := st.CreateToken("scrobbler")
+	tok, err := st.CreateToken(1, "scrobbler")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +74,7 @@ func TestCSRFProtectionAndTokenBypassBlocked(t *testing.T) {
 	}
 
 	// 4. Password set + valid session cookie + bogus ?token=bypass from evil Origin -> 403.
-	st.SetSetting("password_hash", HashPassword("secret123"))
+	st.SetUserPassword(1, HashPassword("secret123"))
 	cookie := loginSession(t, srv, "secret123")
 	req = httptest.NewRequest("POST", "/api/listens?token=bypass", strings.NewReader(`{"artist":"A","track":"T"}`))
 	req.Host = "diary.local"
@@ -112,8 +111,8 @@ func TestCSRFProtectionAndTokenBypassBlocked(t *testing.T) {
 
 func TestScrobblerTokenCannotAccessAdminEndpoints(t *testing.T) {
 	srv, st := newTestServer(t)
-	st.SetSetting("password_hash", HashPassword("secret123"))
-	tok, err := st.CreateToken("navidrome")
+	st.SetUserPassword(1, HashPassword("secret123"))
+	tok, err := st.CreateToken(1, "navidrome")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,8 +153,8 @@ func TestScrobblerTokenCannotAccessAdminEndpoints(t *testing.T) {
 
 func TestRelayTestDoesNotExfiltrateSavedToken(t *testing.T) {
 	srv, st := newTestServer(t)
-	st.SetSetting(relay.KeyToken, "super-secret-lb-token")
-	st.SetSetting(relay.KeyURL, "https://api.listenbrainz.org")
+	u, tok := "https://api.listenbrainz.org", "super-secret-lb-token"
+	st.SetUserRelay(1, nil, &u, &tok)
 
 	hit := false
 	attacker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -178,7 +177,7 @@ func TestRelayTestDoesNotExfiltrateSavedToken(t *testing.T) {
 
 func TestSessionInvalidationOnLogoutAndPasswordChange(t *testing.T) {
 	srv, st := newTestServer(t)
-	st.SetSetting("password_hash", HashPassword("oldpassword"))
+	st.SetUserPassword(1, HashPassword("oldpassword"))
 
 	c1 := loginSession(t, srv, "oldpassword")
 	c2 := loginSession(t, srv, "oldpassword")
@@ -253,7 +252,7 @@ func TestSessionInvalidationOnLogoutAndPasswordChange(t *testing.T) {
 
 func TestLoginRateLimit(t *testing.T) {
 	srv, st := newTestServer(t)
-	st.SetSetting("password_hash", HashPassword("correct-horse"))
+	st.SetUserPassword(1, HashPassword("correct-horse"))
 	for i := 0; i < loginIPMax; i++ {
 		srv.loginLim.fail("10.0.0.5")
 	}
@@ -268,9 +267,9 @@ func TestLoginRateLimit(t *testing.T) {
 
 func TestPrivateModeInfoDisclosureBlocked(t *testing.T) {
 	srv, st := newTestServer(t)
-	st.SetSetting("password_hash", HashPassword("secret123"))
-	st.SetSetting("username", "alice")
-	st.AddListens(context.Background(), []store.ListenInput{{Artist: "Radiohead", Track: "Nude", ListenedAt: time.Now().Unix()}})
+	st.SetUserPassword(1, HashPassword("secret123"))
+	st.SetUserUsername(1, "alice")
+	st.AddListens(context.Background(), 1, []store.ListenInput{{Artist: "Radiohead", Track: "Nude", ListenedAt: time.Now().Unix()}})
 
 	// /api/me must not leak username, listens, or timezone when unauthenticated in private mode.
 	me := getJSON(t, srv, "/api/me", 200)
@@ -301,7 +300,7 @@ func TestPrivateModeInfoDisclosureBlocked(t *testing.T) {
 		t.Fatalf("nonexistent artist image -> %d, want 404", rec.Code)
 	}
 
-	sr, _ := st.Search(context.Background(), "Radiohead", 1)
+	sr, _ := st.Search(context.Background(), 1, "Radiohead", 1)
 	aid := sr.Artists[0].ID
 	st.SaveArtistEnrichment(aid, "", "", "", map[string]any{})
 	req = httptest.NewRequest("GET", fmt.Sprintf("/img/artist/%d", aid), nil)
@@ -320,7 +319,7 @@ func TestTimelineOOMAndSearchLimitBounds(t *testing.T) {
 	srv, st := newTestServer(t)
 	ctx := context.Background()
 	for i := 0; i < 15; i++ {
-		st.AddListens(ctx, []store.ListenInput{{
+		st.AddListens(ctx, 1, []store.ListenInput{{
 			Artist:     fmt.Sprintf("Artist %d", i),
 			Track:      fmt.Sprintf("Track %d", i),
 			ListenedAt: time.Now().Unix() - int64(i*60),

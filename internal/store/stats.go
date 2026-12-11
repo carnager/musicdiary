@@ -41,11 +41,11 @@ func startOfWeek(t time.Time) time.Time {
 	return t.AddDate(0, 0, -wd)
 }
 
-// ParseRange builds a range. period is one of day, week, month, year, all,
-// 7d, 30d, 90d, 365d or custom (using from/to as YYYY-MM-DD). anchor is a
-// YYYY-MM-DD date selecting which calendar period is shown (default today).
-func (s *Store) ParseRange(period, anchor, from, to string) (Range, error) {
-	loc := s.Location()
+// ParseRange builds a range for userID. period is one of day, week, month,
+// year, all, 7d, 30d, 90d, 365d or custom (using from/to as YYYY-MM-DD).
+// anchor is a YYYY-MM-DD date selecting which calendar period is shown.
+func (s *Store) ParseRange(userID int64, period, anchor, from, to string) (Range, error) {
+	loc := s.UserLocation(userID)
 	now := time.Now().In(loc)
 	at := now
 	if anchor != "" {
@@ -99,7 +99,7 @@ func (s *Store) ParseRange(period, anchor, from, to string) (Range, error) {
 		}
 	case "all":
 		var first int64
-		s.db.QueryRow(`SELECT coalesce(min(listened_at),0) FROM listens`).Scan(&first)
+		s.db.QueryRow(`SELECT coalesce(min(listened_at),0) FROM listens WHERE user_id=?`, userID).Scan(&first)
 		if first == 0 {
 			first = now.Unix()
 		}
@@ -170,12 +170,14 @@ type Totals struct {
 
 const fallbackTrackSeconds = 210
 
-func (s *Store) totals(ctx context.Context, from, to int64) (Totals, error) {
+func (s *Store) totals(ctx context.Context, userID, from, to int64) (Totals, error) {
 	var t Totals
 	var known, secs sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `SELECT count(*), (SELECT count(DISTINCT artist_id) FROM listen_artists WHERE listened_at>=?1 AND listened_at<?2), count(DISTINCT l.album_id), count(DISTINCT l.track_id),
+	err := s.db.QueryRowContext(ctx, `SELECT count(*),
+		(SELECT count(DISTINCT artist_id) FROM listen_artists WHERE user_id=?1 AND listened_at>=?2 AND listened_at<?3),
+		count(DISTINCT l.album_id), count(DISTINCT l.track_id),
 		count(tr.duration_ms), sum(tr.duration_ms)/1000
-		FROM listens l JOIN tracks tr ON tr.id=l.track_id WHERE l.listened_at>=?1 AND l.listened_at<?2`, from, to).
+		FROM listens l JOIN tracks tr ON tr.id=l.track_id WHERE l.user_id=?1 AND l.listened_at>=?2 AND l.listened_at<?3`, userID, from, to).
 		Scan(&t.Listens, &t.Artists, &t.Albums, &t.Tracks, &known, &secs)
 	if err != nil {
 		return t, err
@@ -185,12 +187,12 @@ func (s *Store) totals(ctx context.Context, from, to int64) (Totals, error) {
 	if t.Listens > 0 {
 		t.EstimatedShare = float64(unknown) / float64(t.Listens)
 	}
-	s.db.QueryRowContext(ctx, `SELECT count(*) FROM artists WHERE first_listen>=? AND first_listen<?`, from, to).Scan(&t.NewArtists)
-	s.db.QueryRowContext(ctx, `SELECT count(*) FROM albums WHERE first_listen>=? AND first_listen<?`, from, to).Scan(&t.NewAlbums)
-	s.db.QueryRowContext(ctx, `SELECT count(*) FROM tracks WHERE first_listen>=? AND first_listen<?`, from, to).Scan(&t.NewTracks)
-	s.db.QueryRowContext(ctx, `SELECT count(*) FROM tracks WHERE loved_at>=? AND loved_at<?`, from, to).Scan(&t.Loved)
+	s.db.QueryRowContext(ctx, `SELECT count(*) FROM user_artists WHERE user_id=? AND first_listen>=? AND first_listen<?`, userID, from, to).Scan(&t.NewArtists)
+	s.db.QueryRowContext(ctx, `SELECT count(*) FROM user_albums WHERE user_id=? AND first_listen>=? AND first_listen<?`, userID, from, to).Scan(&t.NewAlbums)
+	s.db.QueryRowContext(ctx, `SELECT count(*) FROM user_tracks WHERE user_id=? AND first_listen>=? AND first_listen<?`, userID, from, to).Scan(&t.NewTracks)
+	s.db.QueryRowContext(ctx, `SELECT count(*) FROM user_tracks WHERE user_id=? AND loved_at>=? AND loved_at<?`, userID, from, to).Scan(&t.Loved)
 	days := map[string]struct{}{}
-	err = s.eachListenTime(ctx, from, to, func(ts time.Time) { days[ts.Format("20060102")] = struct{}{} })
+	err = s.eachListenTime(ctx, userID, from, to, func(ts time.Time) { days[ts.Format("20060102")] = struct{}{} })
 	t.ActiveDays = int64(len(days))
 	return t, err
 }
@@ -209,14 +211,14 @@ type Overview struct {
 	} `json:"busiest_day,omitempty"`
 }
 
-func (s *Store) Overview(ctx context.Context, r Range) (*Overview, error) {
+func (s *Store) Overview(ctx context.Context, userID int64, r Range) (*Overview, error) {
 	o := &Overview{Range: r}
 	var err error
-	if o.Current, err = s.totals(ctx, r.From, r.To); err != nil {
+	if o.Current, err = s.totals(ctx, userID, r.From, r.To); err != nil {
 		return nil, err
 	}
 	if r.Period != "all" {
-		p, err := s.totals(ctx, r.PrevFrom, r.PrevTo)
+		p, err := s.totals(ctx, userID, r.PrevFrom, r.PrevTo)
 		if err != nil {
 			return nil, err
 		}
@@ -232,7 +234,7 @@ func (s *Store) Overview(ctx context.Context, r Range) (*Overview, error) {
 	hours := make([]int, 24)
 	wds := make([]int, 7)
 	perDay := map[string]int{}
-	s.eachListenTime(ctx, r.From, r.To, func(t time.Time) {
+	s.eachListenTime(ctx, userID, r.From, r.To, func(t time.Time) {
 		hours[t.Hour()]++
 		wds[t.Weekday()]++
 		perDay[t.Format("2006-01-02")]++
@@ -276,9 +278,9 @@ func argmax(v []int) int {
 	return best
 }
 
-func (s *Store) eachListenTime(ctx context.Context, from, to int64, fn func(time.Time)) error {
-	loc := s.Location()
-	rows, err := s.db.QueryContext(ctx, `SELECT listened_at FROM listens WHERE listened_at>=? AND listened_at<?`, from, to)
+func (s *Store) eachListenTime(ctx context.Context, userID, from, to int64, fn func(time.Time)) error {
+	loc := s.UserLocation(userID)
+	rows, err := s.db.QueryContext(ctx, `SELECT listened_at FROM listens WHERE user_id=? AND listened_at>=? AND listened_at<?`, userID, from, to)
 	if err != nil {
 		return err
 	}
@@ -322,27 +324,33 @@ type TopList struct {
 func (s *Store) topQuery(kind string) (string, error) {
 	switch kind {
 	case "artists":
-		return `SELECT la.artist_id, a.name, 0, '', 0, count(*) c, sum(coalesce(t.duration_ms, 210000))/1000, a.image IS NOT NULL, 0, a.mbid, coalesce(a.first_listen, 0)
-			FROM listen_artists la JOIN artists a ON a.id=la.artist_id JOIN listens l ON l.id=la.listen_id JOIN tracks t ON t.id=l.track_id
-			WHERE la.listened_at>=? AND la.listened_at<? GROUP BY la.artist_id ORDER BY c DESC, a.name LIMIT ? OFFSET ?`, nil
+		return `SELECT la.artist_id, a.name, 0, '', 0, count(*) c, sum(coalesce(t.duration_ms, 210000))/1000, a.image IS NOT NULL, 0, a.mbid, coalesce(ua.first_listen, 0)
+			FROM listen_artists la JOIN artists a ON a.id=la.artist_id
+			LEFT JOIN user_artists ua ON ua.user_id=la.user_id AND ua.artist_id=a.id
+			JOIN listens l ON l.id=la.listen_id JOIN tracks t ON t.id=l.track_id
+			WHERE la.user_id=? AND la.listened_at>=? AND la.listened_at<? GROUP BY la.artist_id ORDER BY c DESC, a.name LIMIT ? OFFSET ?`, nil
 	case "albums":
-		return `SELECT l.album_id, al.title, a.id, a.name, 0, count(*) c, sum(coalesce(t.duration_ms, 210000))/1000, al.image IS NOT NULL, 0, al.mbid, coalesce(al.first_listen, 0)
-			FROM listens l JOIN albums al ON al.id=l.album_id JOIN artists a ON a.id=al.artist_id JOIN tracks t ON t.id=l.track_id
-			WHERE l.listened_at>=? AND l.listened_at<? AND l.album_id IS NOT NULL GROUP BY l.album_id ORDER BY c DESC, al.title LIMIT ? OFFSET ?`, nil
+		return `SELECT l.album_id, al.title, a.id, a.name, 0, count(*) c, sum(coalesce(t.duration_ms, 210000))/1000, al.image IS NOT NULL, 0, al.mbid, coalesce(ua.first_listen, 0)
+			FROM listens l JOIN albums al ON al.id=l.album_id
+			LEFT JOIN user_albums ua ON ua.user_id=l.user_id AND ua.album_id=al.id
+			JOIN artists a ON a.id=al.artist_id JOIN tracks t ON t.id=l.track_id
+			WHERE l.user_id=? AND l.listened_at>=? AND l.listened_at<? AND l.album_id IS NOT NULL GROUP BY l.album_id ORDER BY c DESC, al.title LIMIT ? OFFSET ?`, nil
 	case "tracks":
-		return `SELECT l.track_id, t.title, a.id, t.credit, coalesce(max(l.album_id),0), count(*) c, sum(coalesce(t.duration_ms, 210000))/1000, 0, t.loved_at IS NOT NULL, t.mbid, coalesce(t.first_listen, 0)
-			FROM listens l JOIN tracks t ON t.id=l.track_id JOIN artists a ON a.id=t.artist_id
-			WHERE l.listened_at>=? AND l.listened_at<? GROUP BY l.track_id ORDER BY c DESC, t.title LIMIT ? OFFSET ?`, nil
+		return `SELECT l.track_id, t.title, a.id, t.credit, coalesce(max(l.album_id),0), count(*) c, sum(coalesce(t.duration_ms, 210000))/1000, 0, ut.loved_at IS NOT NULL, t.mbid, coalesce(ut.first_listen, 0)
+			FROM listens l JOIN tracks t ON t.id=l.track_id
+			LEFT JOIN user_tracks ut ON ut.user_id=l.user_id AND ut.track_id=t.id
+			JOIN artists a ON a.id=t.artist_id
+			WHERE l.user_id=? AND l.listened_at>=? AND l.listened_at<? GROUP BY l.track_id ORDER BY c DESC, t.title LIMIT ? OFFSET ?`, nil
 	}
 	return "", fmt.Errorf("unknown kind %q", kind)
 }
 
-func (s *Store) top(ctx context.Context, kind string, from, to int64, limit, offset int) ([]TopItem, error) {
+func (s *Store) top(ctx context.Context, userID int64, kind string, from, to int64, limit, offset int) ([]TopItem, error) {
 	q, err := s.topQuery(kind)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, q, from, to, limit, offset)
+	rows, err := s.db.QueryContext(ctx, q, userID, from, to, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -375,8 +383,8 @@ func (s *Store) top(ctx context.Context, kind string, from, to int64, limit, off
 
 // Top returns the most played artists, albums or tracks in a range together
 // with their rank in the previous range.
-func (s *Store) Top(ctx context.Context, kind string, r Range, limit, offset int) (*TopList, error) {
-	items, err := s.top(ctx, kind, r.From, r.To, limit, offset)
+func (s *Store) Top(ctx context.Context, userID int64, kind string, r Range, limit, offset int) (*TopList, error) {
+	items, err := s.top(ctx, userID, kind, r.From, r.To, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -385,13 +393,13 @@ func (s *Store) Top(ctx context.Context, kind string, r Range, limit, offset int
 	if kind == "artists" {
 		table = "listen_artists"
 	}
-	s.db.QueryRowContext(ctx, `SELECT count(DISTINCT `+col+`) FROM `+table+` WHERE listened_at>=? AND listened_at<?`, r.From, r.To).Scan(&tl.Total)
+	s.db.QueryRowContext(ctx, `SELECT count(DISTINCT `+col+`) FROM `+table+` WHERE user_id=? AND listened_at>=? AND listened_at<?`, userID, r.From, r.To).Scan(&tl.Total)
 	if r.Period == "all" {
 		for i := range tl.Items {
 			tl.Items[i].IsNew = false
 		}
 	} else if len(items) > 0 {
-		prev, err := s.top(ctx, kind, r.PrevFrom, r.PrevTo, 1000, 0)
+		prev, err := s.top(ctx, userID, kind, r.PrevFrom, r.PrevTo, 1000, 0)
 		if err == nil {
 			ranks := make(map[int64]int, len(prev))
 			for _, p := range prev {
@@ -412,8 +420,8 @@ func (s *Store) Top(ctx context.Context, kind string, r Range, limit, offset int
 
 type Bucket struct {
 	Start   int64  `json:"start"`
-	From    string `json:"from,omitempty"` // inclusive YYYY-MM-DD in server timezone
-	To      string `json:"to,omitempty"`   // inclusive YYYY-MM-DD in server timezone
+	From    string `json:"from,omitempty"` // inclusive YYYY-MM-DD in user timezone
+	To      string `json:"to,omitempty"`   // inclusive YYYY-MM-DD in user timezone
 	Label   string `json:"label"`
 	Listens int64  `json:"listens"`
 }
@@ -476,9 +484,8 @@ func bucketEndDate(t time.Time, unit string) time.Time {
 	}
 }
 
-// buckets builds empty, contiguous buckets covering r.
-func (s *Store) buckets(r Range, unit string) ([]Bucket, map[int64]int, error) {
-	loc := s.Location()
+// buckets builds empty, contiguous buckets covering r in loc.
+func (s *Store) buckets(loc *time.Location, r Range, unit string) ([]Bucket, map[int64]int, error) {
 	var out []Bucket
 	idx := map[int64]int{}
 	end := time.Unix(r.To, 0).In(loc)
@@ -503,23 +510,23 @@ type Timeline struct {
 	Buckets []Bucket `json:"buckets"`
 }
 
-// Timeline counts listens per bucket. Optional filter restricts to one
-// artist, album or track ("artist_id", id).
-func (s *Store) Timeline(ctx context.Context, r Range, unit, filterCol string, filterID int64) (*Timeline, error) {
+// Timeline counts listens per bucket for userID. Optional filter restricts to
+// one artist, album or track ("artist_id", id).
+func (s *Store) Timeline(ctx context.Context, userID int64, r Range, unit, filterCol string, filterID int64) (*Timeline, error) {
 	if unit == "" {
 		unit = r.Bucket
 	}
-	bs, idx, err := s.buckets(r, unit)
+	loc := s.UserLocation(userID)
+	bs, idx, err := s.buckets(loc, r, unit)
 	if err != nil {
 		return nil, err
 	}
-	loc := s.Location()
-	q := `SELECT listened_at FROM listens WHERE listened_at>=? AND listened_at<?`
-	args := []any{r.From, r.To}
+	q := `SELECT listened_at FROM listens WHERE user_id=? AND listened_at>=? AND listened_at<?`
+	args := []any{userID, r.From, r.To}
 	switch filterCol {
 	case "artist_id":
-		q = `SELECT listened_at FROM listen_artists WHERE artist_id=? AND listened_at>=? AND listened_at<?`
-		args = []any{filterID, r.From, r.To}
+		q = `SELECT listened_at FROM listen_artists WHERE user_id=? AND artist_id=? AND listened_at>=? AND listened_at<?`
+		args = []any{userID, filterID, r.From, r.To}
 	case "album_id", "track_id":
 		q += " AND " + filterCol + "=?"
 		args = append(args, filterID)
@@ -546,9 +553,9 @@ type Clock struct {
 	Max   int        `json:"max"`
 }
 
-func (s *Store) Clock(ctx context.Context, r Range) (*Clock, error) {
+func (s *Store) Clock(ctx context.Context, userID int64, r Range) (*Clock, error) {
 	c := &Clock{Range: r}
-	err := s.eachListenTime(ctx, r.From, r.To, func(t time.Time) {
+	err := s.eachListenTime(ctx, userID, r.From, r.To, func(t time.Time) {
 		wd := (int(t.Weekday()) + 6) % 7
 		c.Grid[wd][t.Hour()]++
 		if v := c.Grid[wd][t.Hour()]; v > c.Max {
@@ -590,12 +597,13 @@ type Discoveries struct {
 	Stickiness     float64     `json:"stickiness"` // share of new artists listened to again after the range
 }
 
-func (s *Store) Discoveries(ctx context.Context, r Range, limit int) (*Discoveries, error) {
+func (s *Store) Discoveries(ctx context.Context, userID int64, r Range, limit int) (*Discoveries, error) {
 	d := &Discoveries{Range: r}
-	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.name, a.first_listen, a.plays, a.image IS NOT NULL,
-		(SELECT count(*) FROM listen_artists la WHERE la.artist_id=a.id AND la.listened_at>=? AND la.listened_at<?) p,
-		(SELECT t.title FROM listen_artists la JOIN listens l ON l.id=la.listen_id JOIN tracks t ON t.id=l.track_id WHERE la.artist_id=a.id ORDER BY la.listened_at LIMIT 1)
-		FROM artists a WHERE a.first_listen>=? AND a.first_listen<? ORDER BY p DESC, a.first_listen LIMIT ?`, r.From, r.To, r.From, r.To, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.name, ua.first_listen, ua.plays, a.image IS NOT NULL,
+		(SELECT count(*) FROM listen_artists la WHERE la.user_id=?1 AND la.artist_id=a.id AND la.listened_at>=?2 AND la.listened_at<?3) p,
+		(SELECT t.title FROM listen_artists la JOIN listens l ON l.id=la.listen_id JOIN tracks t ON t.id=l.track_id WHERE la.user_id=?1 AND la.artist_id=a.id ORDER BY la.listened_at LIMIT 1)
+		FROM user_artists ua JOIN artists a ON a.id=ua.artist_id
+		WHERE ua.user_id=?1 AND ua.first_listen>=?2 AND ua.first_listen<?3 ORDER BY p DESC, ua.first_listen LIMIT ?4`, userID, r.From, r.To, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -607,9 +615,10 @@ func (s *Store) Discoveries(ctx context.Context, r Range, limit int) (*Discoveri
 	}
 	rows.Close()
 
-	rows, err = s.db.QueryContext(ctx, `SELECT al.id, al.title, ar.id, ar.name, al.first_listen, al.plays, al.image IS NOT NULL,
-		(SELECT count(*) FROM listens l WHERE l.album_id=al.id AND l.listened_at>=? AND l.listened_at<?) p
-		FROM albums al JOIN artists ar ON ar.id=al.artist_id WHERE al.first_listen>=? AND al.first_listen<? ORDER BY p DESC LIMIT ?`, r.From, r.To, r.From, r.To, limit)
+	rows, err = s.db.QueryContext(ctx, `SELECT al.id, al.title, ar.id, ar.name, ua.first_listen, ua.plays, al.image IS NOT NULL,
+		(SELECT count(*) FROM listens l WHERE l.user_id=?1 AND l.album_id=al.id AND l.listened_at>=?2 AND l.listened_at<?3) p
+		FROM user_albums ua JOIN albums al ON al.id=ua.album_id JOIN artists ar ON ar.id=al.artist_id
+		WHERE ua.user_id=?1 AND ua.first_listen>=?2 AND ua.first_listen<?3 ORDER BY p DESC LIMIT ?4`, userID, r.From, r.To, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -621,9 +630,10 @@ func (s *Store) Discoveries(ctx context.Context, r Range, limit int) (*Discoveri
 	}
 	rows.Close()
 
-	rows, err = s.db.QueryContext(ctx, `SELECT t.id, t.title, ar.id, t.credit, t.first_listen, t.plays,
-		(SELECT count(*) FROM listens l WHERE l.track_id=t.id AND l.listened_at>=? AND l.listened_at<?) p
-		FROM tracks t JOIN artists ar ON ar.id=t.artist_id WHERE t.first_listen>=? AND t.first_listen<? ORDER BY p DESC LIMIT ?`, r.From, r.To, r.From, r.To, limit)
+	rows, err = s.db.QueryContext(ctx, `SELECT t.id, t.title, ar.id, t.credit, ut.first_listen, ut.plays,
+		(SELECT count(*) FROM listens l WHERE l.user_id=?1 AND l.track_id=t.id AND l.listened_at>=?2 AND l.listened_at<?3) p
+		FROM user_tracks ut JOIN tracks t ON t.id=ut.track_id JOIN artists ar ON ar.id=t.artist_id
+		WHERE ut.user_id=?1 AND ut.first_listen>=?2 AND ut.first_listen<?3 ORDER BY p DESC LIMIT ?4`, userID, r.From, r.To, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -638,13 +648,13 @@ func (s *Store) Discoveries(ctx context.Context, r Range, limit int) (*Discoveri
 	// Comebacks: artists played in range that had a pause of at least 180
 	// days right before their first listen in this range.
 	rows, err = s.db.QueryContext(ctx, `WITH inr AS (
-			SELECT artist_id, min(listened_at) first_in, count(*) p FROM listen_artists WHERE listened_at>=? AND listened_at<? GROUP BY artist_id
+			SELECT artist_id, min(listened_at) first_in, count(*) p FROM listen_artists WHERE user_id=?1 AND listened_at>=?2 AND listened_at<?3 GROUP BY artist_id
 		)
-		SELECT a.id, a.name, a.plays, a.image IS NOT NULL, inr.p, inr.first_in,
-			(SELECT max(listened_at) FROM listen_artists l WHERE l.artist_id=inr.artist_id AND l.listened_at<?) prev
-		FROM inr JOIN artists a ON a.id=inr.artist_id
-		WHERE a.first_listen < ? AND prev IS NOT NULL AND inr.first_in - prev >= 180*86400
-		ORDER BY inr.p DESC LIMIT ?`, r.From, r.To, r.From, r.From, limit)
+		SELECT a.id, a.name, ua.plays, a.image IS NOT NULL, inr.p, inr.first_in,
+			(SELECT max(listened_at) FROM listen_artists l WHERE l.user_id=?1 AND l.artist_id=inr.artist_id AND l.listened_at<?2) prev
+		FROM inr JOIN artists a ON a.id=inr.artist_id JOIN user_artists ua ON ua.user_id=?1 AND ua.artist_id=inr.artist_id
+		WHERE ua.first_listen < ?2 AND prev IS NOT NULL AND inr.first_in - prev >= 180*86400
+		ORDER BY inr.p DESC LIMIT ?4`, userID, r.From, r.To, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -658,18 +668,18 @@ func (s *Store) Discoveries(ctx context.Context, r Range, limit int) (*Discoveri
 	}
 	rows.Close()
 
-	s.db.QueryRowContext(ctx, `SELECT count(*) FROM artists WHERE first_listen>=? AND first_listen<?`, r.From, r.To).Scan(&d.CountArtists)
-	s.db.QueryRowContext(ctx, `SELECT count(*) FROM albums WHERE first_listen>=? AND first_listen<?`, r.From, r.To).Scan(&d.CountAlbums)
-	s.db.QueryRowContext(ctx, `SELECT count(*) FROM tracks WHERE first_listen>=? AND first_listen<?`, r.From, r.To).Scan(&d.CountTracks)
-	s.db.QueryRowContext(ctx, `SELECT count(*) FROM listens WHERE listened_at>=? AND listened_at<?`, r.From, r.To).Scan(&d.TotalListens)
-	s.db.QueryRowContext(ctx, `SELECT count(DISTINCT la.listen_id) FROM listen_artists la JOIN artists a ON a.id=la.artist_id
-		WHERE la.listened_at>=? AND la.listened_at<? AND a.first_listen>=? AND a.first_listen<?`, r.From, r.To, r.From, r.To).Scan(&d.NewListens)
+	s.db.QueryRowContext(ctx, `SELECT count(*) FROM user_artists WHERE user_id=? AND first_listen>=? AND first_listen<?`, userID, r.From, r.To).Scan(&d.CountArtists)
+	s.db.QueryRowContext(ctx, `SELECT count(*) FROM user_albums WHERE user_id=? AND first_listen>=? AND first_listen<?`, userID, r.From, r.To).Scan(&d.CountAlbums)
+	s.db.QueryRowContext(ctx, `SELECT count(*) FROM user_tracks WHERE user_id=? AND first_listen>=? AND first_listen<?`, userID, r.From, r.To).Scan(&d.CountTracks)
+	s.db.QueryRowContext(ctx, `SELECT count(*) FROM listens WHERE user_id=? AND listened_at>=? AND listened_at<?`, userID, r.From, r.To).Scan(&d.TotalListens)
+	s.db.QueryRowContext(ctx, `SELECT count(DISTINCT la.listen_id) FROM listen_artists la JOIN user_artists ua ON ua.user_id=la.user_id AND ua.artist_id=la.artist_id
+		WHERE la.user_id=? AND la.listened_at>=? AND la.listened_at<? AND ua.first_listen>=? AND ua.first_listen<?`, userID, r.From, r.To, r.From, r.To).Scan(&d.NewListens)
 	if d.TotalListens > 0 {
 		d.DiscoveryRate = float64(d.NewListens) / float64(d.TotalListens)
 	}
 	if d.CountArtists > 0 && r.To < time.Now().Unix() {
 		var kept int64
-		s.db.QueryRowContext(ctx, `SELECT count(*) FROM artists WHERE first_listen>=? AND first_listen<? AND last_listen>=?`, r.From, r.To, r.To).Scan(&kept)
+		s.db.QueryRowContext(ctx, `SELECT count(*) FROM user_artists WHERE user_id=? AND first_listen>=? AND first_listen<? AND last_listen>=?`, userID, r.From, r.To, r.To).Scan(&kept)
 		d.Stickiness = float64(kept) / float64(d.CountArtists)
 	}
 
@@ -678,17 +688,17 @@ func (s *Store) Discoveries(ctx context.Context, r Range, limit int) (*Discoveri
 	if unit == "hour" {
 		unit = "day"
 	}
-	bs, idx, err := s.buckets(r, unit)
+	loc := s.UserLocation(userID)
+	bs, idx, err := s.buckets(loc, r, unit)
 	if err != nil {
 		return nil, err
 	}
-	bt, idxT, err := s.buckets(r, unit)
+	bt, idxT, err := s.buckets(loc, r, unit)
 	if err != nil {
 		return nil, err
 	}
-	loc := s.Location()
 	fill := func(q string, b []Bucket, ix map[int64]int) {
-		rows, err := s.db.QueryContext(ctx, q, r.From, r.To)
+		rows, err := s.db.QueryContext(ctx, q, userID, r.From, r.To)
 		if err != nil {
 			return
 		}
@@ -702,8 +712,8 @@ func (s *Store) Discoveries(ctx context.Context, r Range, limit int) (*Discoveri
 			}
 		}
 	}
-	fill(`SELECT first_listen FROM artists WHERE first_listen>=? AND first_listen<?`, bs, idx)
-	fill(`SELECT first_listen FROM tracks WHERE first_listen>=? AND first_listen<?`, bt, idxT)
+	fill(`SELECT first_listen FROM user_artists WHERE user_id=? AND first_listen>=? AND first_listen<?`, bs, idx)
+	fill(`SELECT first_listen FROM user_tracks WHERE user_id=? AND first_listen>=? AND first_listen<?`, bt, idxT)
 	d.Timeline, d.TimelineTracks = bs, bt
 	return d, nil
 }
@@ -722,8 +732,8 @@ type EntityStats struct {
 	PeakPlays   int64   `json:"peak_plays"`
 }
 
-func (s *Store) EntityStats(ctx context.Context, col string, id int64) (*EntityStats, error) {
-	table := map[string]string{"artist_id": "artists", "album_id": "albums", "track_id": "tracks"}[col]
+func (s *Store) EntityStats(ctx context.Context, userID int64, col string, id int64) (*EntityStats, error) {
+	table := map[string]string{"artist_id": "user_artists", "album_id": "user_albums", "track_id": "user_tracks"}[col]
 	if table == "" {
 		return nil, fmt.Errorf("bad column")
 	}
@@ -733,20 +743,22 @@ func (s *Store) EntityStats(ctx context.Context, col string, id int64) (*EntityS
 		src = "listen_artists" // includes featured appearances
 	}
 	var plays, total int64
-	s.db.QueryRowContext(ctx, `SELECT plays FROM `+table+` WHERE id=?`, id).Scan(&plays)
-	s.db.QueryRowContext(ctx, `SELECT count(*)+1 FROM `+table+` WHERE plays>?`, plays).Scan(&es.Rank)
-	s.db.QueryRowContext(ctx, `SELECT count(*) FROM listens`).Scan(&total)
+	s.db.QueryRowContext(ctx, `SELECT plays FROM `+table+` WHERE user_id=? AND `+col+`=?`, userID, id).Scan(&plays)
+	if plays > 0 {
+		s.db.QueryRowContext(ctx, `SELECT count(*)+1 FROM `+table+` WHERE user_id=? AND plays>?`, userID, plays).Scan(&es.Rank)
+	}
+	s.db.QueryRowContext(ctx, `SELECT count(*) FROM listens WHERE user_id=?`, userID).Scan(&total)
 	if total > 0 {
 		es.Share = float64(plays) / float64(total)
 	}
-	loc := s.Location()
+	loc := s.UserLocation(userID)
 	now := time.Now().In(loc)
 	y := time.Date(now.Year(), 1, 1, 0, 0, 0, 0, loc).Unix()
 	m := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, loc).Unix()
-	s.db.QueryRowContext(ctx, `SELECT count(*) FROM `+src+` WHERE `+col+`=? AND listened_at>=?`, id, y).Scan(&es.ThisYear)
-	s.db.QueryRowContext(ctx, `SELECT count(*) FROM `+src+` WHERE `+col+`=? AND listened_at>=?`, id, m).Scan(&es.ThisMonth)
+	s.db.QueryRowContext(ctx, `SELECT count(*) FROM `+src+` WHERE user_id=? AND `+col+`=? AND listened_at>=?`, userID, id, y).Scan(&es.ThisYear)
+	s.db.QueryRowContext(ctx, `SELECT count(*) FROM `+src+` WHERE user_id=? AND `+col+`=? AND listened_at>=?`, userID, id, m).Scan(&es.ThisMonth)
 	months := map[string]int64{}
-	rows, err := s.db.QueryContext(ctx, `SELECT listened_at FROM `+src+` WHERE `+col+`=?`, id)
+	rows, err := s.db.QueryContext(ctx, `SELECT listened_at FROM `+src+` WHERE user_id=? AND `+col+`=?`, userID, id)
 	if err != nil {
 		return nil, err
 	}
@@ -763,12 +775,15 @@ func (s *Store) EntityStats(ctx context.Context, col string, id int64) (*EntityS
 	return es, nil
 }
 
-// FirstListenDate is used by the all-time timeline of detail pages.
-func (s *Store) EntityRange(col string, id int64) (Range, error) {
-	loc := s.Location()
-	table := map[string]string{"artist_id": "artists", "album_id": "albums", "track_id": "tracks"}[col]
+// EntityRange is used by the all-time timeline of detail pages.
+func (s *Store) EntityRange(userID int64, col string, id int64) (Range, error) {
+	loc := s.UserLocation(userID)
+	table := map[string]string{"artist_id": "user_artists", "album_id": "user_albums", "track_id": "user_tracks"}[col]
+	if table == "" {
+		return Range{}, fmt.Errorf("bad column")
+	}
 	var first, last sql.NullInt64
-	s.db.QueryRow(`SELECT first_listen, last_listen FROM `+table+` WHERE id=?`, id).Scan(&first, &last)
+	s.db.QueryRow(`SELECT first_listen, last_listen FROM `+table+` WHERE user_id=? AND `+col+`=?`, userID, id).Scan(&first, &last)
 	if !first.Valid {
 		return Range{}, ErrNotFound
 	}
