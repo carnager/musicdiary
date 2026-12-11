@@ -296,6 +296,8 @@ pre.code { padding: 12px 14px; overflow: auto; white-space: pre; word-break: nor
 .chart .bar-r.new { fill: var(--new); }
 .chart .bar-r:hover { opacity: 1; }
 .chart .bar-bg { fill: transparent; }
+.chart .clickable { cursor: pointer; }
+.chart .bar-bg.clickable:hover + .bar-r { opacity: 1; }
 .chart .axis { fill: var(--text-3); font-size: 11px; font-family: var(--sans); }
 .chart .grid { stroke: var(--line); stroke-width: 1; }
 .tip {
@@ -338,6 +340,22 @@ pre.code { padding: 12px 14px; overflow: auto; white-space: pre; word-break: nor
 .kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 14px; }
 .kv .k { font-size: 13px; color: var(--text-2); font-weight: 500; }
 .kv .v { font-size: 20px; font-weight: 650; margin-top: 2px; }
+.kv a.kv-link { display: block; border-radius: 6px; margin: -6px -8px; padding: 6px 8px; transition: background .15s; }
+.kv a.kv-link:hover { background: var(--surface-2); color: inherit; }
+.kv a.kv-link:hover .v { color: var(--accent-2); }
+
+/* ---------- listen filters ---------- */
+.listen-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.filter-bar {
+  display: flex; align-items: center; gap: 12px; padding: 10px 14px; margin-bottom: 18px;
+  border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line);
+}
+.filter-bar img { width: 38px; height: 38px; border-radius: 4px; object-fit: cover; background: var(--surface-2); flex: none; }
+.filter-bar.artist img { border-radius: 50%; }
+.filter-bar .info { min-width: 0; flex: 1; }
+.filter-bar .k { font-size: 11.5px; color: var(--text-3); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+.filter-bar .n { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.filter-bar .sub { font-size: 12.5px; color: var(--text-2); }
 
 /* ---------- discoveries ---------- */
 .disc-hero { display: grid; grid-template-columns: 1.2fr 1fr; gap: 20px; }

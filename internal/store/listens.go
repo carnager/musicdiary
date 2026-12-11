@@ -375,18 +375,23 @@ type Listen struct {
 // ListenQuery filters stored listens. Times are unix seconds; zero means
 // unbounded. Results are newest first unless Ascending is set.
 type ListenQuery struct {
-	Min, Max  int64 // inclusive min, exclusive max
-	ArtistID  int64
-	AlbumID   int64
-	TrackID   int64
-	Limit     int
-	Ascending bool
+	Min, Max       int64 // inclusive min, exclusive max
+	CursorBefore   int64 // descending cursor: listened_at
+	CursorBeforeID int64 // descending cursor: listen id (optional tie-breaker)
+	CursorAfter    int64 // ascending cursor: listened_at
+	CursorAfterID  int64 // ascending cursor: listen id (optional tie-breaker)
+	ArtistID       int64
+	AlbumID        int64
+	TrackID        int64
+	Limit          int
+	Ascending      bool
 }
 
 const listenCols = `l.id, l.listened_at, t.id, t.title, t.mbid, t.msid, a.id, t.credit, a.mbid,
 	coalesce(al.id,0), coalesce(al.title,''), al.mbid, t.duration_ms, t.loved_at IS NOT NULL, coalesce(l.client,'')`
 
 const listenJoins = ` FROM listens l JOIN tracks t ON t.id=l.track_id JOIN artists a ON a.id=l.artist_id LEFT JOIN albums al ON al.id=l.album_id`
+const artistListenJoins = ` FROM listen_artists la JOIN listens l ON l.id=la.listen_id JOIN tracks t ON t.id=l.track_id JOIN artists a ON a.id=l.artist_id LEFT JOIN albums al ON al.id=l.album_id`
 
 func scanListen(rows interface{ Scan(...any) error }) (Listen, error) {
 	var l Listen
@@ -395,20 +400,20 @@ func scanListen(rows interface{ Scan(...any) error }) (Listen, error) {
 	return l, err
 }
 
-func (s *Store) Listens(ctx context.Context, q ListenQuery) ([]Listen, error) {
-	var where []string
-	var args []any
+func listenFilter(q ListenQuery, includeCursor bool) (timeCol, idCol string, where []string, args []any) {
+	timeCol, idCol = "l.listened_at", "l.id"
+	if q.ArtistID > 0 {
+		timeCol, idCol = "la.listened_at", "la.listen_id"
+		where = append(where, "la.artist_id = ?")
+		args = append(args, q.ArtistID)
+	}
 	if q.Min > 0 {
-		where = append(where, "l.listened_at >= ?")
+		where = append(where, timeCol+" >= ?")
 		args = append(args, q.Min)
 	}
 	if q.Max > 0 {
-		where = append(where, "l.listened_at < ?")
+		where = append(where, timeCol+" < ?")
 		args = append(args, q.Max)
-	}
-	if q.ArtistID > 0 {
-		where = append(where, "l.id IN (SELECT listen_id FROM listen_artists WHERE artist_id = ?)")
-		args = append(args, q.ArtistID)
 	}
 	if q.AlbumID > 0 {
 		where = append(where, "l.album_id = ?")
@@ -418,17 +423,46 @@ func (s *Store) Listens(ctx context.Context, q ListenQuery) ([]Listen, error) {
 		where = append(where, "l.track_id = ?")
 		args = append(args, q.TrackID)
 	}
-	if q.Limit <= 0 || q.Limit > 1000 {
+	if includeCursor {
+		if q.CursorBefore > 0 {
+			if q.CursorBeforeID > 0 {
+				where = append(where, fmt.Sprintf("(%s, %s) < (?, ?)", timeCol, idCol))
+				args = append(args, q.CursorBefore, q.CursorBeforeID)
+			} else {
+				where = append(where, timeCol+" < ?")
+				args = append(args, q.CursorBefore)
+			}
+		}
+		if q.CursorAfter > 0 {
+			if q.CursorAfterID > 0 {
+				where = append(where, fmt.Sprintf("(%s, %s) > (?, ?)", timeCol, idCol))
+				args = append(args, q.CursorAfter, q.CursorAfterID)
+			} else {
+				where = append(where, timeCol+" > ?")
+				args = append(args, q.CursorAfter)
+			}
+		}
+	}
+	return timeCol, idCol, where, args
+}
+
+func (s *Store) Listens(ctx context.Context, q ListenQuery) ([]Listen, error) {
+	timeCol, idCol, where, args := listenFilter(q, true)
+	if q.Limit <= 0 || q.Limit > 1001 {
 		q.Limit = 100
 	}
-	sqlq := "SELECT " + listenCols + listenJoins
+	joins := listenJoins
+	if q.ArtistID > 0 {
+		joins = artistListenJoins
+	}
+	sqlq := "SELECT " + listenCols + joins
 	if len(where) > 0 {
 		sqlq += " WHERE " + strings.Join(where, " AND ")
 	}
 	if q.Ascending {
-		sqlq += " ORDER BY l.listened_at ASC, l.id ASC"
+		sqlq += fmt.Sprintf(" ORDER BY %s ASC, %s ASC", timeCol, idCol)
 	} else {
-		sqlq += " ORDER BY l.listened_at DESC, l.id DESC"
+		sqlq += fmt.Sprintf(" ORDER BY %s DESC, %s DESC", timeCol, idCol)
 	}
 	sqlq += fmt.Sprintf(" LIMIT %d", q.Limit)
 	rows, err := s.db.QueryContext(ctx, sqlq, args...)
@@ -449,6 +483,26 @@ func (s *Store) Listens(ctx context.Context, q ListenQuery) ([]Listen, error) {
 	}
 	s.attachListenCredits(ctx, out)
 	return out, nil
+}
+
+// CountListens returns the number of listens matching q, ignoring pagination cursors.
+func (s *Store) CountListens(ctx context.Context, q ListenQuery) (int64, error) {
+	_, _, where, args := listenFilter(q, false)
+	from := " FROM listens l"
+	if q.ArtistID > 0 {
+		if q.AlbumID > 0 || q.TrackID > 0 {
+			from = " FROM listen_artists la JOIN listens l ON l.id=la.listen_id"
+		} else {
+			from = " FROM listen_artists la"
+		}
+	}
+	sqlq := "SELECT count(*)" + from
+	if len(where) > 0 {
+		sqlq += " WHERE " + strings.Join(where, " AND ")
+	}
+	var n int64
+	err := s.db.QueryRowContext(ctx, sqlq, args...).Scan(&n)
+	return n, err
 }
 
 func (s *Store) attachListenCredits(ctx context.Context, ls []Listen) {

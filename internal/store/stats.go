@@ -392,6 +392,8 @@ func (s *Store) Top(ctx context.Context, kind string, r Range, limit, offset int
 
 type Bucket struct {
 	Start   int64  `json:"start"`
+	From    string `json:"from,omitempty"` // inclusive YYYY-MM-DD in server timezone
+	To      string `json:"to,omitempty"`   // inclusive YYYY-MM-DD in server timezone
 	Label   string `json:"label"`
 	Listens int64  `json:"listens"`
 }
@@ -441,6 +443,19 @@ func bucketLabel(t time.Time, unit string) string {
 	}
 }
 
+func bucketEndDate(t time.Time, unit string) time.Time {
+	switch unit {
+	case "hour", "day":
+		return t
+	case "week":
+		return t.AddDate(0, 0, 6)
+	case "month":
+		return t.AddDate(0, 1, -1)
+	default:
+		return t.AddDate(1, 0, -1)
+	}
+}
+
 // buckets builds empty, contiguous buckets covering r.
 func (s *Store) buckets(r Range, unit string) ([]Bucket, map[int64]int) {
 	var out []Bucket
@@ -448,7 +463,12 @@ func (s *Store) buckets(r Range, unit string) ([]Bucket, map[int64]int) {
 	end := time.Unix(r.To, 0).In(s.loc)
 	for t := s.bucketStart(time.Unix(r.From, 0).In(s.loc), unit); t.Before(end); t = nextBucket(t, unit) {
 		idx[t.Unix()] = len(out)
-		out = append(out, Bucket{Start: t.Unix(), Label: bucketLabel(t, unit)})
+		out = append(out, Bucket{
+			Start: t.Unix(),
+			From:  t.Format("2006-01-02"),
+			To:    bucketEndDate(t, unit).Format("2006-01-02"),
+			Label: bucketLabel(t, unit),
+		})
 	}
 	return out, idx
 }

@@ -81,7 +81,7 @@ Period parameters everywhere: `period=week|month|year|all|day|7d|30d|90d|365d|cu
 
 ```
 GET    /api/me
-GET    /api/listens?limit&before&after&artist_id&album_id&track_id
+GET    /api/listens?limit&before&after&from&to&order&artist_id&album_id&track_id
 POST   /api/listens                {"artist","track","album","listened_at"} or an array
 DELETE /api/listens/{id}
 GET    /api/now-playing            POST /api/now-playing
@@ -90,7 +90,7 @@ GET    /api/stats/top/{artists|albums|tracks}?limit&offset   with previous rank
 GET    /api/stats/timeline?unit=hour|day|week|month|year
 GET    /api/stats/clock            weekday × hour heatmap
 GET    /api/stats/discoveries      new artists/albums/tracks, discovery rate, stickiness, comebacks
-GET    /api/artists/{id}  /api/albums/{id}  /api/tracks/{id}
+GET    /api/artists/{id}  /api/artists/{id}/tracks  /api/albums/{id}  /api/tracks/{id}
 POST   /api/{artists|albums}/{id}/refresh
 GET    /api/search?q=
 GET    /api/loved                  PUT|DELETE /api/tracks/{id}/love

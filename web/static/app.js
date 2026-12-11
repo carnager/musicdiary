@@ -190,7 +190,7 @@ function drawChart(el) {
   const c = el._chart;
   if (!c) return;
   const { buckets } = c;
-  const { unit = 'day', h = 190, cls = '', noun = 'scrobble' } = c.opts;
+  const { unit = 'day', h = 190, cls = '', noun = 'scrobble', link = null } = c.opts;
   const W = Math.max(200, el.clientWidth), padL = 40, padB = 22, padT = 8;
   if (el._w === W) return;
   el._w = W;
@@ -207,9 +207,12 @@ function drawChart(el) {
   buckets.forEach((b, i) => {
     const x = padL + i * slot + (slot - bw) / 2;
     const bh = b.listens ? Math.max(2, innerH * b.listens / max) : 0;
+    const href = b.listens && link ? link(b) : '';
+    const goAttr = href ? ` data-bar-href="${esc(href)}"` : '';
+    const clickCls = href ? ' clickable' : '';
     const tip = `<b>${fmt(b.listens)}</b> ${b.listens === 1 ? noun : noun + 's'} · ${esc(bucketTip(b, unit))}`;
-    s += `<rect class="bar-bg" x="${padL + i * slot}" y="${padT}" width="${slot}" height="${innerH}" data-tip="${esc(tip)}"/>`;
-    if (bh) s += `<rect class="bar-r ${cls}" x="${x}" y="${padT + innerH - bh}" width="${bw}" height="${bh}" rx="${Math.min(3, bw / 3)}" data-tip="${esc(tip)}"/>`;
+    s += `<rect class="bar-bg${clickCls}" x="${padL + i * slot}" y="${padT}" width="${slot}" height="${innerH}" data-tip="${esc(tip)}"${goAttr}/>`;
+    if (bh) s += `<rect class="bar-r ${cls}${clickCls}" x="${x}" y="${padT + innerH - bh}" width="${bw}" height="${bh}" rx="${Math.min(3, bw / 3)}" data-tip="${esc(tip)}"${goAttr}/>`;
     if (i % every === 0) {
       const d = new Date(b.start * 1000);
       let lab = b.label;
@@ -324,13 +327,41 @@ function groupByDay(listens, prevDay) {
     const key = isoDate(d);
     if (key !== day) {
       if (day !== prevDay || out) out += '</div>';
-      out += `<div class="day-group"><div class="day-head">${esc(dayFmt.format(d))}</div>`;
+      out += `<div class="day-group" data-day="${key}"><div class="day-head">${esc(dayFmt.format(d))}</div>`;
       day = key;
     }
     out += listenRow(l).s;
   }
   if (out) out += '</div>';
   return { html: out, day };
+}
+function appendListens(box, listens) {
+  if (!listens.length) return;
+  let start = 0;
+  const lastGroup = box.lastElementChild;
+  const lastDay = lastGroup?.dataset?.day || null;
+  if (lastGroup && lastDay) {
+    while (start < listens.length && isoDate(new Date(listens[start].listened_at * 1000)) === lastDay) {
+      lastGroup.insertAdjacentHTML('beforeend', listenRow(listens[start]).s);
+      start++;
+    }
+  }
+  if (start < listens.length) {
+    box.insertAdjacentHTML('beforeend', groupByDay(listens.slice(start), null).html);
+  }
+}
+function listensHref(params) {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== '') p.set(k, String(v));
+  }
+  const s = p.toString();
+  return s ? '/listens?' + s : '/listens';
+}
+function monthRange(ym) {
+  const [y, m] = ym.split('-').map(Number);
+  const lastDay = new Date(y, m, 0).getDate();
+  return { from: `${ym}-01`, to: `${ym}-${String(lastDay).padStart(2, '0')}` };
 }
 function empty(title, text) { return html`<div class="empty"><div class="big">${title}</div>${text || ''}</div>`; }
 
@@ -353,7 +384,10 @@ document.addEventListener('click', async (e) => {
     if (!confirm('Delete this listen?')) return;
     try {
       await api(`/api/listens/${db.dataset.del}`, { method: 'DELETE' });
-      const row = db.closest('.lrow'); row && row.remove();
+      const row = db.closest('.lrow');
+      const group = row && row.closest('.day-group');
+      row && row.remove();
+      if (group && !group.querySelector('.lrow')) group.remove();
       toast('Listen deleted');
     } catch (err) { toast(err.message, true); }
   }
@@ -401,7 +435,7 @@ async function pageOverview(view, q) {
   ${noData ? html`<div class="card section">${empty('No listens in this period')}</div>` : html`
   <section class="section card">
     <div class="section-head"><h2>Activity</h2><span class="faint small">${ov.per_day.toFixed(1)} per day on average${c.estimated_share > 0.05 ? ` · listening time partly estimated` : ''}</span></div>
-    ${barChart(tl.buckets, { unit: tl.unit })}
+    ${barChart(tl.buckets, { unit: tl.unit, link: (b) => b.from ? listensHref({ from: b.from, to: b.to }) : '' })}
   </section>
   <section class="section">
     <div class="section-head"><h2>Top artists</h2><a class="more" href="/charts/artists${qs}">Full chart</a></div>
@@ -469,42 +503,169 @@ async function pageCharts(view, q, kind) {
   });
 }
 
-async function pageListens(view) {
-  view.innerHTML = html`<div class="page-head"><div><h1 class="page-title">Listens</h1><div class="page-sub">${plural(ME.listens, 'scrobble')} in your diary</div></div></div>
-    <div id="np-slot"></div><div id="listens"></div><div id="sentinel" class="loading" style="min-height:120px"><div class="spinner"></div></div>`.s;
-  let before = 0, day = null, done = false, busy = false;
+function listenFilterBanner(res, q) {
+  const clearHref = (drop) => {
+    const p = new URLSearchParams(q);
+    drop.forEach((k) => p.delete(k));
+    const s = p.toString();
+    return s ? '/listens?' + s : '/listens';
+  };
+  if (res.track) {
+    const t = res.track;
+    const pic = t.album_id ? img.album(t.album_id) : img.artist(t.artist_id);
+    return html`<div class="filter-bar">
+      <a href="/track/${t.id}"><img src="${pic}" alt=""></a>
+      <div class="info"><div class="k">Track</div><div class="n"><a href="/track/${t.id}">${t.title}</a></div><div class="sub">${artistLinks(t)}${t.album ? html` · <a href="/album/${t.album_id}">${t.album}</a>` : ''}</div></div>
+      <a class="btn small" href="/track/${t.id}">Track page</a>
+      <a class="ghost small btn" href="${clearHref(['track_id'])}">Clear</a>
+    </div>`;
+  }
+  if (res.album) {
+    const a = res.album;
+    return html`<div class="filter-bar">
+      <a href="/album/${a.id}"><img src="${img.album(a.id)}" alt=""></a>
+      <div class="info"><div class="k">Album</div><div class="n"><a href="/album/${a.id}">${a.title}</a></div><div class="sub"><a href="/artist/${a.artist_id}">${a.artist}</a></div></div>
+      <a class="btn small" href="/album/${a.id}">Album page</a>
+      <a class="ghost small btn" href="${clearHref(['album_id'])}">Clear</a>
+    </div>`;
+  }
+  if (res.artist) {
+    const a = res.artist;
+    return html`<div class="filter-bar artist">
+      <a href="/artist/${a.id}"><img src="${img.artist(a.id)}" alt=""></a>
+      <div class="info"><div class="k">Artist</div><div class="n"><a href="/artist/${a.id}">${a.name}</a></div></div>
+      <a class="btn small" href="/artist/${a.id}">Artist page</a>
+      <a class="ghost small btn" href="${clearHref(['artist_id'])}">Clear</a>
+    </div>`;
+  }
+  return '';
+}
+
+async function pageListens(view, q) {
+  const artistId = q.get('artist_id') || '';
+  const albumId = q.get('album_id') || '';
+  const trackId = q.get('track_id') || '';
+  const from = q.get('from') || '';
+  const to = q.get('to') || '';
+  const order = q.get('order') === 'asc' ? 'asc' : 'desc';
+  const hasEntity = !!(artistId || albumId || trackId);
+  const hasDates = !!(from || to);
+  const filtered = hasEntity || hasDates;
+
+  const apiUrl = (cursor) => {
+    const p = new URLSearchParams({ limit: '100' });
+    if (artistId) p.set('artist_id', artistId);
+    if (albumId) p.set('album_id', albumId);
+    if (trackId) p.set('track_id', trackId);
+    if (from) p.set('from', from);
+    if (to) p.set('to', to);
+    if (order === 'asc') p.set('order', 'asc');
+    if (cursor) {
+      if (order === 'asc') { p.set('after', cursor.ts); p.set('after_id', cursor.id); }
+      else { p.set('before', cursor.ts); p.set('before_id', cursor.id); }
+    }
+    return '/api/listens?' + p.toString();
+  };
+  const link = (changes) => {
+    const p = new URLSearchParams(q);
+    for (const [k, v] of Object.entries(changes)) {
+      if (v === null || v === '') p.delete(k); else p.set(k, v);
+    }
+    const s = p.toString();
+    return s ? '/listens?' + s : '/listens';
+  };
+
+  const first = await api(apiUrl(null));
+  const fmtRange = () => {
+    if (from && to && from === to) return dateFmt.format(new Date(from + 'T12:00'));
+    if (from && to) return `${dateFmt.format(new Date(from + 'T12:00'))} – ${dateFmt.format(new Date(to + 'T12:00'))}`;
+    if (from) return `from ${dateFmt.format(new Date(from + 'T12:00'))}`;
+    if (to) return `until ${dateFmt.format(new Date(to + 'T12:00'))}`;
+    return '';
+  };
+  const rangeText = fmtRange();
+  const entityName = first.track?.title || first.album?.title || first.artist?.name || '';
+  const title = entityName ? `Listens · ${entityName}` : 'Listens';
+
+  view.innerHTML = html`
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">${title}</h1>
+        <div class="page-sub">${plural(first.total, 'scrobble')}${rangeText ? ` · ${rangeText}` : (filtered ? '' : ' in your diary')}</div>
+      </div>
+      <div class="listen-controls">
+        <div class="seg">
+          <button data-go="${link({ order: null })}" class="${order === 'desc' ? 'on' : ''}">Newest</button>
+          <button data-go="${link({ order: 'asc' })}" class="${order === 'asc' ? 'on' : ''}">Oldest</button>
+        </div>
+        <form class="row wrap" id="lf-dates">
+          <input type="date" name="from" value="${from}" aria-label="From date">
+          <span class="faint">–</span>
+          <input type="date" name="to" value="${to}" aria-label="To date">
+          <button class="btn small">Apply</button>
+          ${hasDates ? html`<a class="ghost small btn" href="${link({ from: null, to: null })}">Clear dates</a>` : ''}
+        </form>
+      </div>
+    </div>
+    ${listenFilterBanner(first, q)}
+    ${!filtered && order === 'desc' ? html`<div id="np-slot"></div>` : ''}
+    <div id="listens"></div>
+    <div id="sentinel" class="loading" style="min-height:120px"><div class="spinner"></div></div>`.s;
+
+  $('#lf-dates', view).addEventListener('submit', (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const fv = f.get('from') || '', tv = f.get('to') || '';
+    if (fv && tv && fv > tv) { toast('Start date must be before end date', true); return; }
+    navigate(link({ from: fv || null, to: tv || null }));
+  });
+
   const box = $('#listens', view), sentinel = $('#sentinel', view);
+  let cursor = null, done = false, busy = false;
+  const finish = () => {
+    done = true;
+    if (box.children.length) {
+      sentinel.innerHTML = `<span class="faint">${order === 'asc' ? 'No newer listens.' : 'No older listens.'}</span>`;
+    } else if (filtered) {
+      sentinel.innerHTML = empty('No listens match this filter', html`<a href="/listens">Show all listens</a>`).s;
+    } else {
+      sentinel.innerHTML = empty('No listens yet', 'Import your history or connect a scrobbler.').s;
+    }
+  };
+  const consume = (res) => {
+    const ls = res.listens || [];
+    if (ls.length) {
+      appendListens(box, ls);
+      const last = ls[ls.length - 1];
+      cursor = { ts: last.listened_at, id: last.id };
+    }
+    if (!res.has_more || !ls.length) finish();
+  };
+  consume(first);
+
   const load = async () => {
     if (busy || done) return;
     busy = true;
-    const res = await api(`/api/listens?limit=100${before ? '&before=' + before : ''}`);
-    const ls = res.listens;
-    if (ls.length) {
-      // continue an open day group
-      const lastGroup = box.lastElementChild;
-      const firstKey = isoDate(new Date(ls[0].listened_at * 1000));
-      let start = 0;
-      if (lastGroup && day === firstKey) {
-        while (start < ls.length && isoDate(new Date(ls[start].listened_at * 1000)) === day) {
-          lastGroup.insertAdjacentHTML('beforeend', listenRow(ls[start]).s); start++;
-        }
-      }
-      const g = groupByDay(ls.slice(start), day);
-      box.insertAdjacentHTML('beforeend', g.html);
-      day = g.day || day;
-      before = ls[ls.length - 1].listened_at;
-    }
-    if (ls.length < 100) {
+    try {
+      const res = await api(apiUrl(cursor));
+      consume(res);
+    } catch (err) {
+      toast(err.message, true);
       done = true;
-      sentinel.innerHTML = box.children.length ? '<span class="faint">No older listens.</span>' : empty('No listens yet', 'Import your history or connect a scrobbler.').s;
+      sentinel.innerHTML = '';
+    } finally {
+      busy = false;
     }
-    busy = false;
     if (!done && sentinel.isConnected && sentinel.getBoundingClientRect().top < window.innerHeight + 400) load();
   };
   const io = new IntersectionObserver((es) => es.some((e) => e.isIntersecting) && load(), { rootMargin: '600px' });
   currentCleanup = () => io.disconnect();
-  await load();
-  view._afterAttach = () => io.observe(sentinel);
+  view._afterAttach = () => {
+    if (!done) {
+      io.observe(sentinel);
+      if (sentinel.getBoundingClientRect().top < window.innerHeight + 400) load();
+    }
+  };
 }
 
 async function pageDiscoveries(view, q) {
@@ -558,20 +719,59 @@ async function pageDiscoveries(view, q) {
   bindPeriod(view, pq);
 }
 
-function entityStatsBlock(e, st) {
+function entityStatsBlock(e, st, kind) {
+  const allHref = kind ? listensHref({ [kind]: e.id }) : '';
+  const peakHref = kind && st?.peak_month ? listensHref({ [kind]: e.id, ...monthRange(st.peak_month) }) : '';
+  const firstHref = kind && e.first_listen ? listensHref({ [kind]: e.id, order: 'asc' }) : '';
   return html`<div class="card kv">
-    <div><div class="k">Scrobbles</div><div class="v">${fmt(e.plays)}</div></div>
+    <div>${allHref ? html`<a class="kv-link" href="${allHref}" title="View all scrobbles"><div class="k">Scrobbles</div><div class="v">${fmt(e.plays)}</div></a>` : html`<div class="k">Scrobbles</div><div class="v">${fmt(e.plays)}</div>`}</div>
     <div><div class="k">All-time rank</div><div class="v">#${fmt(st?.rank)}</div></div>
     <div><div class="k">Share</div><div class="v">${pct(st?.share || 0, 2)}</div></div>
     <div><div class="k">This year</div><div class="v">${fmt(st?.this_year)}</div></div>
-    <div><div class="k">First listen</div><div class="v" style="font-size:16px">${fmtDate(e.first_listen)}</div></div>
+    <div>${firstHref ? html`<a class="kv-link" href="${firstHref}" title="View from first scrobble"><div class="k">First listen</div><div class="v" style="font-size:16px">${fmtDate(e.first_listen)}</div></a>` : html`<div class="k">First listen</div><div class="v" style="font-size:16px">${fmtDate(e.first_listen)}</div>`}</div>
     <div><div class="k">Last listen</div><div class="v" style="font-size:16px">${e.last_listen ? ago(e.last_listen) : '—'}</div></div>
-    ${st?.peak_month ? html`<div><div class="k">Peak month</div><div class="v" style="font-size:16px">${monthFmt.format(new Date(st.peak_month + '-15'))} <span class="faint small">${fmt(st.peak_plays)}</span></div></div>` : ''}
+    ${st?.peak_month ? html`<div>${peakHref ? html`<a class="kv-link" href="${peakHref}" title="View peak month scrobbles"><div class="k">Peak month</div><div class="v" style="font-size:16px">${monthFmt.format(new Date(st.peak_month + '-15'))} <span class="faint small">${fmt(st.peak_plays)}</span></div></a>` : html`<div class="k">Peak month</div><div class="v" style="font-size:16px">${monthFmt.format(new Date(st.peak_month + '-15'))} <span class="faint small">${fmt(st.peak_plays)}</span></div>`}</div>` : ''}
   </div>`;
 }
-function recentBlock(list) {
+function entityListensBlock(kind, id, total, list) {
   if (!list || !list.length) return '';
-  return html`<section class="section"><div class="section-head"><h2>Recent listens</h2></div>${raw(groupByDay(list, null).html)}</section>`;
+  const more = total > list.length;
+  return html`<section class="section" id="entity-scrobbles">
+    <div class="section-head">
+      <h2>Scrobbles <span class="faint small" style="font-weight:500">${fmt(total)}</span></h2>
+      <a class="more" href="${listensHref({ [kind]: id })}">All scrobbles</a>
+    </div>
+    <div id="entity-listens">${raw(groupByDay(list, null).html)}</div>
+    ${more ? html`<div style="text-align:center;margin-top:20px"><button class="btn" id="more-listens">Load more</button></div>` : ''}
+  </section>`;
+}
+function bindEntityListens(view, kind, id, list) {
+  const btn = $('#more-listens', view);
+  const box = $('#entity-listens', view);
+  if (!btn || !box || !list || !list.length) return;
+  let last = list[list.length - 1];
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    btn.textContent = 'Loading…';
+    try {
+      const res = await api(`/api/listens?${kind}=${id}&limit=50&before=${last.listened_at}&before_id=${last.id}`);
+      const ls = res.listens || [];
+      if (ls.length) {
+        appendListens(box, ls);
+        last = ls[ls.length - 1];
+      }
+      if (!res.has_more || !ls.length) {
+        btn.remove();
+      } else {
+        btn.disabled = false;
+        btn.textContent = 'Load more';
+      }
+    } catch (err) {
+      toast(err.message, true);
+      btn.disabled = false;
+      btn.textContent = 'Load more';
+    }
+  });
 }
 const LINK_NAMES = { homepage: 'Website', bandcamp: 'Bandcamp', discogs: 'Discogs', spotify: 'Spotify', soundcloud: 'SoundCloud', youtube: 'YouTube', lastfm: 'Last.fm', instagram: 'Instagram', musicbrainz: 'MusicBrainz' };
 
@@ -582,6 +782,7 @@ async function pageArtist(view, q, id) {
   const genres = [...new Set([...(info.genres || []), ...(info.tags || [])])].slice(0, 8);
   const links = Object.entries(info.links || {});
   if (info.deezer_url) links.push(['deezer', info.deezer_url]);
+  const tracksTotal = d.tracks_total || d.tracks.length;
   const maxT = d.tracks[0]?.plays || 1;
   const bg = d.has_background ? html`<div class="bg" style="background-image:url('${img.artist(a.id)}?v=bg')"></div>` : html`<div class="bg blur" style="background-image:url('${img.artist(a.id)}')"></div>`;
   view.innerHTML = html`
@@ -594,21 +795,57 @@ async function pageArtist(view, q, id) {
         </div>
       </div>
     </div>
-    ${entityStatsBlock(a, d.stats)}
+    ${entityStatsBlock(a, d.stats, 'artist_id')}
     ${info.bio || links.length ? html`<section class="section card">
       ${info.bio ? html`<div class="bio clamp" id="bio">${info.bio}</div><div class="row" style="margin-top:8px"><button class="ghost small" id="bio-more">Read more</button>${info.bio_url ? html`<a class="faint small" href="${info.bio_url}" target="_blank" rel="noopener">Wikipedia ↗</a>` : ''}</div>` : ''}
       ${links.length ? html`<div class="links">${links.map(([k, u]) => html`<a href="${u}" target="_blank" rel="noopener">${LINK_NAMES[k] || k[0].toUpperCase() + k.slice(1)} ↗</a>`)}</div>` : ''}
     </section>` : ''}
-    ${d.timeline ? html`<section class="section card"><div class="section-head"><h2>Listening history</h2></div>${barChart(d.timeline.buckets, { unit: d.timeline.unit, h: 170 })}</section>` : ''}
+    ${d.timeline ? html`<section class="section card"><div class="section-head"><h2>Listening history</h2></div>${barChart(d.timeline.buckets, { unit: d.timeline.unit, h: 170, link: (b) => b.from ? listensHref({ artist_id: a.id, from: b.from, to: b.to }) : '' })}</section>` : ''}
     <div class="grid-2 section">
-      <section><div class="section-head"><h2>Top tracks</h2><span class="faint small">${plural(d.tracks.length, 'track')}</span></div>
-        <div class="rlist">${d.tracks.slice(0, 15).map((t, i) => topRow('tracks', { ...t, name: t.title, rank: i + 1 }, maxT, { showMove: false }))}</div></section>
+      <section><div class="section-head"><h2>Top tracks</h2><span class="faint small">${plural(tracksTotal, 'track')}</span></div>
+        <div class="rlist" id="artist-tracks">${d.tracks.slice(0, 15).map((t, i) => topRow('tracks', { ...t, name: t.title, rank: i + 1 }, maxT, { showMove: false }))}</div>
+        ${tracksTotal > 15 ? html`<div style="margin-top:14px"><button class="btn small" id="more-tracks">Show more</button></div>` : ''}</section>
       <section><div class="section-head"><h2>Albums</h2></div>
         ${d.albums.length ? html`<div class="tiles" style="grid-template-columns:repeat(auto-fill,minmax(130px,1fr))">${d.albums.map((al) => tile('album', al, { sub: plural(al.plays, 'play') }))}</div>` : empty('No albums')}</section>
     </div>
-    ${recentBlock(d.recent)}`.s;
+    ${entityListensBlock('artist_id', a.id, a.plays, d.recent)}`.s;
   const bm = $('#bio-more', view);
   bm && bm.addEventListener('click', () => { $('#bio', view).classList.toggle('clamp'); bm.textContent = $('#bio', view).classList.contains('clamp') ? 'Read more' : 'Show less'; });
+  const mt = $('#more-tracks', view);
+  if (mt) {
+    let loaded = d.tracks.slice();
+    let shown = Math.min(15, loaded.length);
+    const listEl = $('#artist-tracks', view);
+    mt.addEventListener('click', async () => {
+      mt.disabled = true;
+      mt.textContent = 'Loading…';
+      try {
+        let batch;
+        if (shown < loaded.length) {
+          batch = loaded.slice(shown);
+        } else {
+          const next = await api(`/api/artists/${id}/tracks?limit=50&offset=${loaded.length}`);
+          batch = next.tracks || [];
+          loaded = loaded.concat(batch);
+        }
+        if (batch.length) {
+          listEl.insertAdjacentHTML('beforeend', batch.map((t, i) => topRow('tracks', { ...t, name: t.title, rank: shown + i + 1 }, maxT, { showMove: false }).s).join(''));
+          shown += batch.length;
+        }
+        if (shown >= tracksTotal || !batch.length) {
+          mt.remove();
+        } else {
+          mt.disabled = false;
+          mt.textContent = 'Show more';
+        }
+      } catch (err) {
+        toast(err.message, true);
+        mt.disabled = false;
+        mt.textContent = 'Show more';
+      }
+    });
+  }
+  bindEntityListens(view, 'artist_id', a.id, d.recent);
   bindRefresh(view, 'artists', id);
 }
 
@@ -636,13 +873,14 @@ async function pageAlbum(view, q, id) {
           ${genres.length ? html`<div class="tags" style="margin-top:12px">${genres.map((g) => html`<span class="tag">${g}</span>`)}</div>` : ''}
         </div></div>
     </div>
-    ${entityStatsBlock(a, d.stats)}
+    ${entityStatsBlock(a, d.stats, 'album_id')}
     <div class="grid-2 section">
       <section><div class="section-head"><h2>Tracks you played</h2></div>
         <div class="rlist">${d.tracks.map((t, i) => topRow('tracks', { ...t, name: t.title, rank: i + 1, album_id: a.id }, maxT, { showMove: false }))}</div></section>
-      <section>${d.timeline ? html`<div class="section-head"><h2>Listening history</h2></div><div class="card">${barChart(d.timeline.buckets, { unit: d.timeline.unit, h: 170 })}</div>` : ''}</section>
+      <section>${d.timeline ? html`<div class="section-head"><h2>Listening history</h2></div><div class="card">${barChart(d.timeline.buckets, { unit: d.timeline.unit, h: 170, link: (b) => b.from ? listensHref({ album_id: a.id, from: b.from, to: b.to }) : '' })}</div>` : ''}</section>
     </div>
-    ${recentBlock(d.recent)}`.s;
+    ${entityListensBlock('album_id', a.id, a.plays, d.recent)}`.s;
+  bindEntityListens(view, 'album_id', a.id, d.recent);
   bindRefresh(view, 'albums', id);
 }
 
@@ -662,9 +900,10 @@ async function pageTrack(view, q, id) {
         ${ME.authenticated ? html`<div>${loveBtn(t.id, !!t.loved_at)}</div>` : ''}
       </div>
     </div>
-    ${entityStatsBlock(t, d.stats)}
-    ${d.timeline ? html`<section class="section card"><div class="section-head"><h2>Listening history</h2></div>${barChart(d.timeline.buckets, { unit: d.timeline.unit, h: 170 })}</section>` : ''}
-    ${recentBlock(d.recent)}`.s;
+    ${entityStatsBlock(t, d.stats, 'track_id')}
+    ${d.timeline ? html`<section class="section card"><div class="section-head"><h2>Listening history</h2></div>${barChart(d.timeline.buckets, { unit: d.timeline.unit, h: 170, link: (b) => b.from ? listensHref({ track_id: t.id, from: b.from, to: b.to }) : '' })}</section>` : ''}
+    ${entityListensBlock('track_id', t.id, t.plays, d.recent)}`.s;
+  bindEntityListens(view, 'track_id', t.id, d.recent);
 }
 
 async function pageLoved(view) {
@@ -976,7 +1215,7 @@ let currentCleanup = null;
 let renderSeq = 0;
 const routes = [
   [/^\/$/, 'overview', (v, q) => pageOverview(v, q)],
-  [/^\/listens$/, 'listens', (v) => pageListens(v)],
+  [/^\/listens$/, 'listens', (v, q) => pageListens(v, q)],
   [/^\/charts(?:\/(artists|albums|tracks))?$/, 'charts', (v, q, m) => pageCharts(v, q, m[1] || 'artists')],
   [/^\/discoveries$/, 'discoveries', (v, q) => pageDiscoveries(v, q)],
   [/^\/loved$/, 'loved', (v) => pageLoved(v)],
@@ -1033,6 +1272,8 @@ async function render() {
 }
 
 document.addEventListener('click', (e) => {
+  const bar = e.target.closest('[data-bar-href]');
+  if (bar) { e.preventDefault(); $('#tip').hidden = true; navigate(bar.dataset.barHref); return; }
   const go = e.target.closest('button[data-go]');
   if (go && !go.closest('.period')) { e.preventDefault(); navigate(go.dataset.go); return; }
   const a = e.target.closest('a[href]');

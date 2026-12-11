@@ -39,6 +39,7 @@ func (s *Server) routes() {
 
 	// artists, albums, tracks
 	m.HandleFunc("GET /api/artists/{id}", s.read(s.handleArtist))
+	m.HandleFunc("GET /api/artists/{id}/tracks", s.read(s.handleArtistTracks))
 	m.HandleFunc("GET /api/albums/{id}", s.read(s.handleAlbum))
 	m.HandleFunc("GET /api/tracks/{id}", s.read(s.handleTrack))
 	m.HandleFunc("POST /api/artists/{id}/refresh", s.write(s.handleRefresh("artist")))
@@ -101,20 +102,111 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 // ---- listens ---------------------------------------------------------------
 
 func (s *Server) handleListens(w http.ResponseWriter, r *http.Request) {
+	after := qInt(r, "after", 0)
+	afterID := qInt(r, "after_id", 0)
+	before := qInt(r, "before", 0)
+	beforeID := qInt(r, "before_id", 0)
+	limit := int(qInt(r, "limit", 50))
+	if limit < 1 || limit > 1000 {
+		limit = 50
+	}
 	q := store.ListenQuery{
-		Min:      qInt(r, "after", 0),
-		Max:      qInt(r, "before", 0),
 		ArtistID: qInt(r, "artist_id", 0),
 		AlbumID:  qInt(r, "album_id", 0),
 		TrackID:  qInt(r, "track_id", 0),
-		Limit:    int(qInt(r, "limit", 50)),
+		Limit:    limit + 1,
 	}
+	switch r.URL.Query().Get("order") {
+	case "", "desc":
+	case "asc":
+		q.Ascending = true
+	default:
+		apiError(w, 400, "order must be asc or desc")
+		return
+	}
+	if after > 0 {
+		if afterID > 0 {
+			q.CursorAfter, q.CursorAfterID = after, afterID
+		} else {
+			q.Min = after
+		}
+	}
+	if before > 0 {
+		if beforeID > 0 {
+			q.CursorBefore, q.CursorBeforeID = before, beforeID
+		} else {
+			q.Max = before
+		}
+	}
+	loc := s.st.Location()
+	if from := strings.TrimSpace(r.URL.Query().Get("from")); from != "" {
+		t, err := time.ParseInLocation("2006-01-02", from, loc)
+		if err != nil {
+			apiError(w, 400, "bad from date (expected YYYY-MM-DD)")
+			return
+		}
+		if ts := t.Unix(); ts > q.Min {
+			q.Min = ts
+		}
+	}
+	if to := strings.TrimSpace(r.URL.Query().Get("to")); to != "" {
+		t, err := time.ParseInLocation("2006-01-02", to, loc)
+		if err != nil {
+			apiError(w, 400, "bad to date (expected YYYY-MM-DD)")
+			return
+		}
+		end := t.AddDate(0, 0, 1).Unix()
+		if q.Max == 0 || end < q.Max {
+			q.Max = end
+		}
+	}
+
+	out := map[string]any{}
+	if q.ArtistID > 0 {
+		a, err := s.st.Artist(r.Context(), q.ArtistID)
+		if err != nil {
+			serverError(w, err)
+			return
+		}
+		a.Info = nil
+		out["artist"] = a
+	}
+	if q.AlbumID > 0 {
+		al, err := s.st.Album(r.Context(), q.AlbumID)
+		if err != nil {
+			serverError(w, err)
+			return
+		}
+		al.Info = nil
+		out["album"] = al
+	}
+	if q.TrackID > 0 {
+		tr, err := s.st.Track(r.Context(), q.TrackID)
+		if err != nil {
+			serverError(w, err)
+			return
+		}
+		out["track"] = tr
+	}
+
 	ls, err := s.st.Listens(r.Context(), q)
 	if err != nil {
 		serverError(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"listens": ls})
+	hasMore := len(ls) > limit
+	if hasMore {
+		ls = ls[:limit]
+	}
+	total, err := s.st.CountListens(r.Context(), q)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	out["listens"] = ls
+	out["total"] = total
+	out["has_more"] = hasMore
+	writeJSON(w, 200, out)
 }
 
 func (s *Server) handleAddListens(w http.ResponseWriter, r *http.Request) {
@@ -313,10 +405,38 @@ func (s *Server) handleArtist(w http.ResponseWriter, r *http.Request) {
 		out := s.entityExtras(r.Context(), "artist_id", id)
 		out["artist"] = a
 		out["albums"], _ = s.st.ArtistAlbums(r.Context(), id)
-		out["tracks"], _ = s.st.ArtistTracks(r.Context(), id, 50)
+		tracks, tracksTotal, _ := s.st.ArtistTracks(r.Context(), id, 50, 0)
+		out["tracks"] = tracks
+		out["tracks_total"] = tracksTotal
 		_, err = os.Stat(s.enr.ImagePath("artist", id, "bg"))
 		out["has_background"] = err == nil
 		return out, nil
+	})
+}
+
+func (s *Server) handleArtistTracks(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		apiError(w, 400, "bad id")
+		return
+	}
+	s.cachedJSON(w, r, func() (any, error) {
+		if _, err := s.st.Artist(r.Context(), id); err != nil {
+			return nil, err
+		}
+		limit := int(qInt(r, "limit", 50))
+		if limit < 1 || limit > 500 {
+			limit = 50
+		}
+		offset := int(qInt(r, "offset", 0))
+		if offset < 0 {
+			offset = 0
+		}
+		ts, total, err := s.st.ArtistTracks(r.Context(), id, limit, offset)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"tracks": ts, "total": total}, nil
 	})
 }
 

@@ -181,8 +181,19 @@ func (s *Store) ArtistAlbums(ctx context.Context, artistID int64) ([]Album, erro
 	return out, rows.Err()
 }
 
-func (s *Store) ArtistTracks(ctx context.Context, artistID int64, limit int) ([]Track, error) {
-	return s.scanTracks(ctx, `SELECT `+trackCols+` FROM tracks t JOIN artists a ON a.id=t.artist_id WHERE t.id IN (SELECT track_id FROM track_artists WHERE artist_id=?) AND t.plays>0 ORDER BY t.plays DESC LIMIT ?`, artistID, limit)
+func (s *Store) ArtistTracks(ctx context.Context, artistID int64, limit, offset int) ([]Track, int64, error) {
+	var total int64
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM tracks t WHERE t.id IN (SELECT track_id FROM track_artists WHERE artist_id=?) AND t.plays>0`, artistID).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 50
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	ts, err := s.scanTracks(ctx, `SELECT `+trackCols+` FROM tracks t JOIN artists a ON a.id=t.artist_id WHERE t.id IN (SELECT track_id FROM track_artists WHERE artist_id=?) AND t.plays>0 ORDER BY t.plays DESC, t.title LIMIT ? OFFSET ?`, artistID, limit, offset)
+	return ts, total, err
 }
 
 func (s *Store) AlbumTracks(ctx context.Context, albumID int64) ([]Track, error) {
