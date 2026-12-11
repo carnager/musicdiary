@@ -48,12 +48,32 @@ func (in *ListenInput) Clean() error {
 	return nil
 }
 
+// IsValidMBID reports whether s is a canonical 36-character UUID.
+func IsValidMBID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i := 0; i < 36; i++ {
+		c := s[i]
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if c != '-' {
+				return false
+			}
+			continue
+		}
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
 func firstMBID(s string) string {
 	s = strings.TrimSpace(s)
 	if i := strings.IndexAny(s, ",; "); i >= 0 {
 		s = s[:i]
 	}
-	if len(s) != 36 {
+	if !IsValidMBID(s) {
 		return ""
 	}
 	return strings.ToLower(s)

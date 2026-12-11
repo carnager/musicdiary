@@ -35,6 +35,8 @@ type Server struct {
 	cacheMu sync.Mutex
 	cache   map[string]cached
 
+	loginLim loginLimiter
+
 	assetOnce sync.Once
 	assetVer  string
 }
@@ -52,6 +54,10 @@ func New(st *store.Store, enr *enrich.Enricher, imp *importer.Manager, rel *rela
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
+	hdr := w.Header()
+	hdr.Set("X-Content-Type-Options", "nosniff")
+	hdr.Set("X-Frame-Options", "DENY")
+	hdr.Set("Referrer-Policy", "same-origin")
 	sw := &statusWriter{ResponseWriter: w, status: 200}
 	var h http.Handler = s.mux
 	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") && !strings.HasPrefix(r.URL.Path, "/img/") {
@@ -152,7 +158,7 @@ func serverError(w http.ResponseWriter, err error) {
 		return
 	}
 	log.Printf("error: %v", err)
-	apiError(w, 500, err.Error())
+	apiError(w, 500, "internal server error")
 }
 
 func qInt(r *http.Request, k string, def int64) int64 {
@@ -243,15 +249,16 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
 	w.Write([]byte(strings.ReplaceAll(string(b), "{{VERSION}}", s.assetVersion())))
 }
 
-// assetVersion is a hash of the embedded app.js and style.css, so a new
+// assetVersion is a hash of the embedded app.js, theme.js and style.css, so a new
 // build busts browser caches even when the version number stays the same.
 func (s *Server) assetVersion() string {
 	s.assetOnce.Do(func() {
 		h := fnv.New64a()
-		for _, f := range []string{"app.js", "style.css"} {
+		for _, f := range []string{"app.js", "theme.js", "style.css"} {
 			b, _ := fs.ReadFile(s.static, f)
 			h.Write(b)
 		}

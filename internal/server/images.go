@@ -21,11 +21,15 @@ func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("v") == "bg" && kind == "artist" {
 		variant = "bg"
 	}
+	cacheScope := "private"
+	if s.isPublic() {
+		cacheScope = "public"
+	}
 	p := s.enr.ImagePath(kind, id, variant)
 	if st, err := os.Stat(p); err == nil && !st.IsDir() {
 		// short max-age: covers can be replaced by a metadata refresh;
 		// revalidation is cheap thanks to Last-Modified
-		w.Header().Set("Cache-Control", "public, max-age=600, stale-while-revalidate=86400")
+		w.Header().Set("Cache-Control", cacheScope+", max-age=600, stale-while-revalidate=86400")
 		http.ServeFile(w, r, p)
 		return
 	}
@@ -33,12 +37,16 @@ func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	_, enriched := s.st.Image(kind, id)
+	_, enriched, exists := s.st.Image(kind, id)
+	if !exists {
+		http.NotFound(w, r)
+		return
+	}
 	if !enriched {
 		s.enr.Request(kind, id)
 		w.Header().Set("Cache-Control", "no-store")
 	} else {
-		w.Header().Set("Cache-Control", "public, max-age=3600")
+		w.Header().Set("Cache-Control", cacheScope+", max-age=3600")
 	}
 	var name string
 	if kind == "artist" {
@@ -47,6 +55,7 @@ func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
 		s.st.DB().QueryRow(`SELECT title FROM albums WHERE id=?`, id).Scan(&name)
 	}
 	w.Header().Set("Content-Type", "image/svg+xml")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
 	w.Header().Set("X-Placeholder", "1")
 	w.Write([]byte(placeholderSVG(kind, id, name)))
 }

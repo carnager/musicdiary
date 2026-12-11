@@ -24,7 +24,7 @@ import (
 	"musicdiary/web"
 )
 
-var version = "1.0.0"
+var version = "1.1.0"
 
 func env(k, def string) string {
 	if v := os.Getenv(k); v != "" {
@@ -130,6 +130,9 @@ func main() {
 		if err := st.SetSetting("password_hash", hash); err != nil {
 			log.Fatal(err)
 		}
+		if err := st.ClearSessions(); err != nil {
+			log.Fatal(err)
+		}
 		fmt.Println("password updated")
 	case "import":
 		if len(args) < 2 {
@@ -184,7 +187,7 @@ func importCLI(st *store.Store, path, dataDir string) {
 	imp := importer.NewManager(st, func() { close(done) })
 	// copy, since the importer removes the file afterwards
 	tmp := filepath.Join(dataDir, "tmp")
-	os.MkdirAll(tmp, 0o755)
+	os.MkdirAll(tmp, 0o750)
 	src, err := os.ReadFile(path)
 	if err != nil {
 		log.Fatal(err)

@@ -61,12 +61,12 @@ func (s *Server) lbTokenOK(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func (s *Server) lbUserOK(w http.ResponseWriter, r *http.Request) bool {
-	if !strings.EqualFold(r.PathValue("user"), s.username()) {
-		lbErr(w, 404, "Cannot find user: "+r.PathValue("user"))
-		return false
-	}
 	if !s.canRead(r) {
 		lbErr(w, 401, "You need to provide an Authorization header.")
+		return false
+	}
+	if !strings.EqualFold(r.PathValue("user"), s.username()) {
+		lbErr(w, 404, "Cannot find user: "+r.PathValue("user"))
 		return false
 	}
 	return true
@@ -306,6 +306,9 @@ func (s *Server) lbGetFeedback(w http.ResponseWriter, r *http.Request) {
 		count = 100
 	}
 	offset := int(qInt(r, "offset", 0))
+	if offset < 0 {
+		offset = 0
+	}
 	ts, total, err := s.st.Loved(r.Context(), count, offset)
 	if err != nil {
 		serverError(w, err)
@@ -375,6 +378,9 @@ func (s *Server) lbStats(w http.ResponseWriter, r *http.Request) {
 		count = 25
 	}
 	offset := int(qInt(r, "offset", 0))
+	if offset < 0 {
+		offset = 0
+	}
 	tl, err := s.st.Top(r.Context(), kind, rg, count, offset)
 	if err != nil {
 		serverError(w, err)
@@ -419,12 +425,15 @@ func (s *Server) lbStats(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) lbLatestImport(w http.ResponseWriter, r *http.Request) {
-	ts := s.st.Setting("latest_import")
-	if ts == "" {
-		ts = "0"
+	if !s.canRead(r) {
+		lbErr(w, 401, "You need to provide an Authorization header.")
+		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Write([]byte(`{"musicbrainz_id":` + jsonString(s.username()) + `,"latest_import":` + ts + "}\n"))
+	var ts int64
+	if raw := s.st.Setting("latest_import"); raw != "" {
+		_ = json.Unmarshal([]byte(raw), &ts)
+	}
+	writeJSON(w, 200, map[string]any{"musicbrainz_id": s.username(), "latest_import": ts})
 }
 
 func (s *Server) lbSetLatestImport(w http.ResponseWriter, r *http.Request) {
@@ -442,5 +451,4 @@ func (s *Server) lbSetLatestImport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"status": "ok"})
 }
 
-func jsonString(s string) string { b, _ := json.Marshal(s); return string(b) }
-func jsonNumber(n int64) string  { b, _ := json.Marshal(n); return string(b) }
+func jsonNumber(n int64) string { b, _ := json.Marshal(n); return string(b) }

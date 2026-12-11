@@ -15,6 +15,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -46,7 +47,19 @@ type Relay struct {
 }
 
 func New(st *store.Store) *Relay {
-	return &Relay{st: st, client: &http.Client{Timeout: 30 * time.Second}, wake: make(chan struct{}, 1)}
+	hc := &http.Client{
+		Timeout: 30 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("too many redirects")
+			}
+			if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+				return errors.New("disallowed redirect scheme")
+			}
+			return nil
+		},
+	}
+	return &Relay{st: st, client: hc, wake: make(chan struct{}, 1)}
 }
 
 // Enabled reports whether relaying is switched on and has a token.
@@ -215,7 +228,10 @@ func (r *Relay) Validate(ctx context.Context, base, token string) (string, error
 	if base == "" {
 		base = DefaultURL
 	}
-	base = strings.TrimSuffix(strings.TrimRight(base, "/"), "/1")
+	base = strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(base), "/"), "/1")
+	if pu, err := url.Parse(base); err != nil || (pu.Scheme != "http" && pu.Scheme != "https") || pu.Host == "" {
+		return "", errors.New("relay URL must be a valid http:// or https:// URL")
+	}
 	req, err := http.NewRequestWithContext(ctx, "GET", base+"/1/validate-token", nil)
 	if err != nil {
 		return "", err
@@ -250,8 +266,12 @@ func (r *Relay) Validate(ctx context.Context, base, token string) (string, error
 }
 
 func (r *Relay) submit(ctx context.Context, typ string, payload []json.RawMessage) (int, error) {
+	base := r.base()
+	if pu, err := url.Parse(base); err != nil || (pu.Scheme != "http" && pu.Scheme != "https") || pu.Host == "" {
+		return 0, errors.New("relay URL must be a valid http:// or https:// URL")
+	}
 	body := mustJSON(map[string]any{"listen_type": typ, "payload": payload})
-	req, err := http.NewRequestWithContext(ctx, "POST", r.base()+"/1/submit-listens", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, "POST", base+"/1/submit-listens", bytes.NewReader(body))
 	if err != nil {
 		return 0, err
 	}

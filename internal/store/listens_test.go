@@ -188,3 +188,20 @@ func TestTimelineBucketDates(t *testing.T) {
 		t.Errorf("Mar 2024 bucket = %s..%s, want 2024-03-01..2024-03-31", tl.Buckets[1].From, tl.Buckets[1].To)
 	}
 }
+
+func TestMBIDValidation(t *testing.T) {
+	valid := "a74b1b7f-71a5-4011-9441-d0b5e4122711"
+	if got := firstMBID(" " + valid + ",other"); got != valid {
+		t.Fatalf("firstMBID valid = %q, want %q", got, valid)
+	}
+	for _, bad := range []string{
+		"../../../../etc/passwd?a=12345678901", // 36 chars path traversal
+		"a74b1b7f-71a5-4011-9441-d0b5e412271g", // non-hex char
+		"a74b1b7f_71a5_4011_9441_d0b5e4122711", // wrong separators
+		"short",
+	} {
+		if got := firstMBID(bad); got != "" {
+			t.Fatalf("firstMBID(%q) = %q, want empty", bad, got)
+		}
+	}
+}

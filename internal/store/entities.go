@@ -376,6 +376,49 @@ func (s *Store) ValidToken(tok string) bool {
 	return true
 }
 
+// --- sessions -------------------------------------------------------------
+
+// CreateSession stores a hashed session token and prunes expired sessions.
+func (s *Store) CreateSession(idHash string, expiresAt int64) error {
+	now := time.Now().Unix()
+	return s.Write(context.Background(), func(tx *sql.Tx) error {
+		tx.Exec(`DELETE FROM sessions WHERE expires_at <= ?`, now)
+		_, err := tx.Exec(`INSERT INTO sessions(id, expires_at) VALUES(?, ?)`, idHash, expiresAt)
+		return err
+	})
+}
+
+// ValidSession reports whether a hashed session token exists and is unexpired.
+func (s *Store) ValidSession(idHash string) bool {
+	if idHash == "" {
+		return false
+	}
+	var exp int64
+	if err := s.db.QueryRow(`SELECT expires_at FROM sessions WHERE id=?`, idHash).Scan(&exp); err != nil {
+		return false
+	}
+	return exp > time.Now().Unix()
+}
+
+// DeleteSession removes one session by its hashed token.
+func (s *Store) DeleteSession(idHash string) error {
+	if idHash == "" {
+		return nil
+	}
+	return s.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM sessions WHERE id=?`, idHash)
+		return err
+	})
+}
+
+// ClearSessions invalidates all active web sessions.
+func (s *Store) ClearSessions() error {
+	return s.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM sessions`)
+		return err
+	})
+}
+
 // --- import jobs ----------------------------------------------------------
 
 type ImportJob struct {
@@ -523,17 +566,24 @@ func (s *Store) ResetEnrichment(kind string, id int64) error {
 	})
 }
 
-// Image returns the cached image file name of an entity.
-func (s *Store) Image(kind string, id int64) (file string, enriched bool) {
+// Image returns the cached image file name of an entity, whether it has been
+// enriched, and whether the entity exists.
+func (s *Store) Image(kind string, id int64) (file string, enriched bool, exists bool) {
 	var img sql.NullString
 	var e sql.NullInt64
+	var err error
 	switch kind {
 	case "artist":
-		s.db.QueryRow(`SELECT image, enriched_at FROM artists WHERE id=?`, id).Scan(&img, &e)
+		err = s.db.QueryRow(`SELECT image, enriched_at FROM artists WHERE id=?`, id).Scan(&img, &e)
 	case "album":
-		s.db.QueryRow(`SELECT image, enriched_at FROM albums WHERE id=?`, id).Scan(&img, &e)
+		err = s.db.QueryRow(`SELECT image, enriched_at FROM albums WHERE id=?`, id).Scan(&img, &e)
+	default:
+		return "", false, false
 	}
-	return img.String, e.Valid
+	if err != nil {
+		return "", false, false
+	}
+	return img.String, e.Valid, true
 }
 
 type EnrichStatus struct {

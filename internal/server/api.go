@@ -5,11 +5,14 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +21,21 @@ import (
 	"musicdiary/internal/relay"
 	"musicdiary/internal/store"
 )
+
+var wikiLangRe = regexp.MustCompile(`^[a-z]{2,3}(-[a-z0-9]{2,8})?$`)
+
+func validateHTTPURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+func normalizeRelayURL(u string) string {
+	u = strings.TrimRight(strings.TrimSpace(u), "/")
+	if u == "" {
+		u = relay.DefaultURL
+	}
+	return strings.TrimSuffix(u, "/1")
+}
 
 func (s *Server) routes() {
 	m := s.mux
@@ -59,24 +77,24 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/tracks/{id}/love", s.write(s.handleLove(false)))
 
 	// imports
-	m.HandleFunc("GET /api/imports", s.write(s.handleJobs))
-	m.HandleFunc("POST /api/imports/lastfm", s.write(s.handleImportLastFM))
-	m.HandleFunc("POST /api/imports/listenbrainz", s.write(s.handleImportLB))
-	m.HandleFunc("POST /api/imports/file", s.write(s.handleImportFile))
-	m.HandleFunc("DELETE /api/imports/{id}", s.write(s.handleCancelImport))
+	m.HandleFunc("GET /api/imports", s.admin(s.handleJobs))
+	m.HandleFunc("POST /api/imports/lastfm", s.admin(s.handleImportLastFM))
+	m.HandleFunc("POST /api/imports/listenbrainz", s.admin(s.handleImportLB))
+	m.HandleFunc("POST /api/imports/file", s.admin(s.handleImportFile))
+	m.HandleFunc("DELETE /api/imports/{id}", s.admin(s.handleCancelImport))
 
 	// settings
-	m.HandleFunc("GET /api/settings", s.write(s.handleSettings))
-	m.HandleFunc("PUT /api/settings", s.write(s.handleSaveSettings))
-	m.HandleFunc("GET /api/tokens", s.write(s.handleTokens))
-	m.HandleFunc("POST /api/tokens", s.write(s.handleCreateToken))
-	m.HandleFunc("DELETE /api/tokens/{token}", s.write(s.handleDeleteToken))
+	m.HandleFunc("GET /api/settings", s.admin(s.handleSettings))
+	m.HandleFunc("PUT /api/settings", s.admin(s.handleSaveSettings))
+	m.HandleFunc("GET /api/tokens", s.admin(s.handleTokens))
+	m.HandleFunc("POST /api/tokens", s.admin(s.handleCreateToken))
+	m.HandleFunc("DELETE /api/tokens/{token}", s.admin(s.handleDeleteToken))
 	m.HandleFunc("GET /api/enrich", s.read(s.handleEnrichStatus))
-	m.HandleFunc("POST /api/enrich/retry", s.write(s.handleEnrichRetry))
-	m.HandleFunc("GET /api/relay", s.write(s.handleRelayStatus))
-	m.HandleFunc("POST /api/relay/test", s.write(s.handleRelayTest))
-	m.HandleFunc("POST /api/relay/retry", s.write(s.handleRelayRetry))
-	m.HandleFunc("DELETE /api/relay/queue", s.write(s.handleRelayClear))
+	m.HandleFunc("POST /api/enrich/retry", s.admin(s.handleEnrichRetry))
+	m.HandleFunc("GET /api/relay", s.admin(s.handleRelayStatus))
+	m.HandleFunc("POST /api/relay/test", s.admin(s.handleRelayTest))
+	m.HandleFunc("POST /api/relay/retry", s.admin(s.handleRelayRetry))
+	m.HandleFunc("DELETE /api/relay/queue", s.admin(s.handleRelayClear))
 
 	// images
 	m.HandleFunc("GET /img/{kind}/{id}", s.read(s.handleImage))
@@ -93,17 +111,22 @@ func (s *Server) username() string {
 }
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
-	n, _ := s.st.ListenCount(r.Context())
-	writeJSON(w, 200, map[string]any{
-		"username":      s.username(),
-		"version":       s.version,
+	w.Header().Set("Cache-Control", "no-store")
+	canRead := s.canRead(r)
+	out := map[string]any{
 		"password_set":  s.passwordSet(),
 		"public":        s.isPublic(),
 		"authenticated": s.authed(r),
-		"can_read":      s.canRead(r),
-		"listens":       n,
-		"timezone":      s.st.Location().String(),
-	})
+		"can_read":      canRead,
+	}
+	if canRead {
+		n, _ := s.st.ListenCount(r.Context())
+		out["username"] = s.username()
+		out["version"] = s.version
+		out["listens"] = n
+		out["timezone"] = s.st.Location().String()
+	}
+	writeJSON(w, 200, out)
 }
 
 // ---- listens ---------------------------------------------------------------
@@ -324,7 +347,11 @@ func (s *Server) handleTop(w http.ResponseWriter, r *http.Request) {
 		if limit < 1 || limit > 500 {
 			limit = 10
 		}
-		return s.st.Top(r.Context(), kind, rg, limit, int(qInt(r, "offset", 0)))
+		offset := int(qInt(r, "offset", 0))
+		if offset < 0 {
+			offset = 0
+		}
+		return s.st.Top(r.Context(), kind, rg, limit, offset)
 	})
 }
 
@@ -340,7 +367,11 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		default:
 			return nil, rangeError{fmt.Errorf("bad unit")}
 		}
-		return s.st.Timeline(r.Context(), rg, unit, "", 0)
+		tl, err := s.st.Timeline(r.Context(), rg, unit, "", 0)
+		if errors.Is(err, store.ErrRangeTooLarge) {
+			return nil, rangeError{err}
+		}
+		return tl, err
 	})
 }
 
@@ -364,7 +395,11 @@ func (s *Server) handleDiscoveries(w http.ResponseWriter, r *http.Request) {
 		if limit < 1 || limit > 200 {
 			limit = 24
 		}
-		return s.st.Discoveries(r.Context(), rg, limit)
+		d, err := s.st.Discoveries(r.Context(), rg, limit)
+		if errors.Is(err, store.ErrRangeTooLarge) {
+			return nil, rangeError{err}
+		}
+		return d, err
 	})
 }
 
@@ -729,7 +764,11 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, store.SearchResult{Artists: []store.Artist{}, Albums: []store.Album{}, Tracks: []store.Track{}})
 		return
 	}
-	res, err := s.st.Search(r.Context(), q, int(qInt(r, "limit", 8)))
+	limit := int(qInt(r, "limit", 8))
+	if limit < 1 || limit > 100 {
+		limit = 8
+	}
+	res, err := s.st.Search(r.Context(), q, limit)
 	if err != nil {
 		serverError(w, err)
 		return
@@ -744,7 +783,11 @@ func (s *Server) handleLoved(w http.ResponseWriter, r *http.Request) {
 	if limit < 1 || limit > 500 {
 		limit = 50
 	}
-	ts, total, err := s.st.Loved(r.Context(), limit, int(qInt(r, "offset", 0)))
+	offset := int(qInt(r, "offset", 0))
+	if offset < 0 {
+		offset = 0
+	}
+	ts, total, err := s.st.Loved(r.Context(), limit, offset)
 	if err != nil {
 		serverError(w, err)
 		return
@@ -853,7 +896,7 @@ func (s *Server) handleImportFile(w http.ResponseWriter, r *http.Request) {
 		if part.FormName() != "file" {
 			continue
 		}
-		os.MkdirAll(s.tmpDir, 0o755)
+		os.MkdirAll(s.tmpDir, 0o750)
 		f, err := os.CreateTemp(s.tmpDir, "upload-*")
 		if err != nil {
 			serverError(w, err)
@@ -887,6 +930,7 @@ func (s *Server) handleCancelImport(w http.ResponseWriter, r *http.Request) {
 var settingKeys = []string{"lastfm_key", "fanart_key", "timezone", "public", "wiki_lang", "enrich_disabled", "username", relay.KeyEnabled, relay.KeyURL, relay.KeyToken}
 
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	out := map[string]any{}
 	for _, k := range settingKeys {
 		out[k] = s.st.Setting(k)
@@ -900,6 +944,24 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 	if err := decodeBody(r, &body); err != nil {
 		apiError(w, 400, "invalid JSON")
 		return
+	}
+	// Validate password change before mutating any settings.
+	if pw, ok := body["password"]; ok && pw != nil {
+		if len(*pw) > maxPasswordLen {
+			apiError(w, 400, "password is too long")
+			return
+		}
+		if *pw != "" && len(*pw) < 6 {
+			apiError(w, 400, "password must have at least 6 characters")
+			return
+		}
+		if s.passwordSet() {
+			cur := body["current_password"]
+			if cur == nil || !checkPassword(s.st.Setting("password_hash"), *cur) {
+				apiError(w, 403, "current password is incorrect")
+				return
+			}
+		}
 	}
 	for _, k := range settingKeys {
 		v, ok := body[k]
@@ -918,9 +980,19 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 				s.st.SetLocation(loc)
 			}
 		case relay.KeyURL:
-			if val != "" && !strings.HasPrefix(val, "https://") && !strings.HasPrefix(val, "http://") {
-				apiError(w, 400, "relay URL must start with http:// or https://")
+			if val != "" && !validateHTTPURL(val) {
+				apiError(w, 400, "relay URL must be a valid http:// or https:// URL")
 				return
+			}
+		case "wiki_lang":
+			val = strings.ToLower(val)
+			if val != "" && !wikiLangRe.MatchString(val) {
+				apiError(w, 400, "invalid Wikipedia language code")
+				return
+			}
+		case "public", "enrich_disabled", relay.KeyEnabled:
+			if val != "1" {
+				val = "0"
 			}
 		case "username":
 			if val == "" || strings.ContainsAny(val, "/ ?#") {
@@ -936,15 +1008,19 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 	if pw, ok := body["password"]; ok && pw != nil {
 		hash := ""
 		if *pw != "" {
-			if len(*pw) < 6 {
-				apiError(w, 400, "password must have at least 6 characters")
-				return
-			}
 			hash = HashPassword(*pw)
 		}
-		s.st.SetSetting("password_hash", hash)
+		if err := s.st.SetSetting("password_hash", hash); err != nil {
+			serverError(w, err)
+			return
+		}
+		// Invalidate all existing sessions on password change/removal.
+		_ = s.st.ClearSessions()
 		if hash != "" {
-			s.setSession(w, r)
+			if err := s.setSession(w, r); err != nil {
+				serverError(w, err)
+				return
+			}
 		}
 	}
 	s.enr.Wake()
@@ -953,6 +1029,7 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTokens(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	ts, err := s.st.Tokens()
 	if err != nil {
 		serverError(w, err)
@@ -986,7 +1063,11 @@ func (s *Server) handleDeleteToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleEnrichStatus(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"counts": s.st.EnrichStatus(), "worker": s.enr.Status()})
+	worker := s.enr.Status()
+	if !s.authed(r) {
+		delete(worker, "error")
+	}
+	writeJSON(w, 200, map[string]any{"counts": s.st.EnrichStatus(), "worker": worker})
 }
 
 func (s *Server) handleEnrichRetry(w http.ResponseWriter, r *http.Request) {
@@ -999,6 +1080,7 @@ func (s *Server) handleEnrichRetry(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRelayStatus(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, s.rel.Status(r.Context()))
 }
 
@@ -1008,10 +1090,23 @@ func (s *Server) handleRelayTest(w http.ResponseWriter, r *http.Request) {
 		URL   *string `json:"url"`
 		Token *string `json:"token"`
 	}
-	decodeBody(r, &body)
-	u, tok := s.st.Setting(relay.KeyURL), s.st.Setting(relay.KeyToken)
+	if err := decodeBody(r, &body); err != nil {
+		apiError(w, 400, "invalid JSON")
+		return
+	}
+	savedURL := s.st.Setting(relay.KeyURL)
+	u, tok := savedURL, s.st.Setting(relay.KeyToken)
 	if body.URL != nil {
 		u = strings.TrimSpace(*body.URL)
+		if u != "" && !validateHTTPURL(u) {
+			apiError(w, 400, "relay URL must be a valid http:// or https:// URL")
+			return
+		}
+		// Never forward the saved relay token to a different server URL.
+		if body.Token == nil && normalizeRelayURL(u) != normalizeRelayURL(savedURL) {
+			apiError(w, 400, "token is required when testing a different server URL")
+			return
+		}
 	}
 	if body.Token != nil {
 		tok = strings.TrimSpace(*body.Token)

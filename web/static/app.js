@@ -7,6 +7,15 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 class Raw { constructor(s) { this.s = s; } toString() { return this.s; } }
 const raw = (s) => new Raw(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function safeURL(u) {
+  if (!u || typeof u !== 'string') return '';
+  try {
+    const p = new URL(u);
+    return (p.protocol === 'http:' || p.protocol === 'https:') ? p.href : '';
+  } catch {
+    return '';
+  }
+}
 function val(v) {
   if (v instanceof Raw) return v.s;
   if (Array.isArray(v)) return v.map(val).join('');
@@ -1046,8 +1055,9 @@ async function pageArtist(view, q, id) {
   const totalPlays = isPeriod ? (d.stats?.plays ?? 0) : a.plays;
   const years = info.begin ? `${info.begin.slice(0, 4)}${info.end ? '–' + info.end.slice(0, 4) : '–present'}` : '';
   const genres = [...new Set([...(info.genres || []), ...(info.tags || [])])].slice(0, 8);
-  const links = Object.entries(info.links || {});
-  if (info.deezer_url) links.push(['deezer', info.deezer_url]);
+  const links = Object.entries(info.links || {}).map(([k, u]) => [k, safeURL(u)]).filter(([, u]) => u);
+  if (safeURL(info.deezer_url)) links.push(['deezer', safeURL(info.deezer_url)]);
+  const bioURL = safeURL(info.bio_url);
   const tracksTotal = d.tracks_total ?? d.tracks.length;
   const maxT = d.tracks[0]?.plays || 1;
   const collabs = d.collaborators || [];
@@ -1068,7 +1078,7 @@ async function pageArtist(view, q, id) {
     </div>
     ${entityStatsBlock(a, d.stats, 'artist_id', r, d.timeline)}
     ${!isPeriod && (info.bio || links.length) ? html`<section class="section card">
-      ${info.bio ? html`<div class="bio clamp" id="bio">${info.bio}</div><div class="row" style="margin-top:8px"><button class="ghost small" id="bio-more">Read more</button>${info.bio_url ? html`<a class="faint small" href="${info.bio_url}" target="_blank" rel="noopener">Wikipedia ↗</a>` : ''}</div>` : ''}
+      ${info.bio ? html`<div class="bio clamp" id="bio">${info.bio}</div><div class="row" style="margin-top:8px"><button class="ghost small" id="bio-more">Read more</button>${bioURL ? html`<a class="faint small" href="${bioURL}" target="_blank" rel="noopener">Wikipedia ↗</a>` : ''}</div>` : ''}
       ${links.length ? html`<div class="links">${links.map(([k, u]) => html`<a href="${u}" target="_blank" rel="noopener">${LINK_NAMES[k] || k[0].toUpperCase() + k.slice(1)} ↗</a>`)}</div>` : ''}
     </section>` : ''}
     ${d.timeline ? html`<section class="section card"><div class="section-head"><h2>Listening history</h2></div>${barChart(d.timeline.buckets, { unit: d.timeline.unit, h: 170, link: (b) => b.from ? listensHref({ artist_id: a.id, from: b.from, to: b.to }) : '' })}</section>` : ''}
@@ -1150,8 +1160,8 @@ async function pageAlbum(view, q, id) {
       <div class="in"><img class="pic" src="${img.album(a.id)}" alt="">
         <div><div class="kicker">${[info.type || 'Album', ...(info.secondary_types || [])].join(' · ')}</div><h1>${a.title}</h1>
           <div class="meta"><a href="/artist/${a.artist_id}"><b>${a.artist}</b></a>${info.year ? html`<span>${info.year}</span>` : ''}
-            ${info.musicbrainz_url ? html`<a href="${info.musicbrainz_url}" target="_blank" rel="noopener">MusicBrainz ↗</a>` : ''}
-            ${info.deezer_url ? html`<a href="${info.deezer_url}" target="_blank" rel="noopener">Deezer ↗</a>` : ''}</div>
+            ${safeURL(info.musicbrainz_url) ? html`<a href="${safeURL(info.musicbrainz_url)}" target="_blank" rel="noopener">MusicBrainz ↗</a>` : ''}
+            ${safeURL(info.deezer_url) ? html`<a href="${safeURL(info.deezer_url)}" target="_blank" rel="noopener">Deezer ↗</a>` : ''}</div>
           ${genres.length ? html`<div class="tags" style="margin-top:12px">${genres.map((g) => html`<a class="tag" href="/tag/${encodeURIComponent(g)}">${g}</a>`)}</div>` : ''}
         </div></div>
     </div>
@@ -1474,6 +1484,7 @@ async function pageSettings(view) {
       <form class="card" id="f-pw" style="display:flex;flex-direction:column;gap:14px">
         <h3>Password</h3>
         <div class="muted small">${s.password_set ? 'A password protects the web interface and native API.' : 'No password set. The web interface is open to anyone who can reach it.'}</div>
+        ${s.password_set ? html`<label class="field">Current password<input type="password" name="current_password" autocomplete="current-password" required></label>` : ''}
         <label class="field">New password<input type="password" name="password" autocomplete="new-password" minlength="6"></label>
         <div class="row"><button class="primary">${s.password_set ? 'Change password' : 'Set password'}</button>${s.password_set ? html`<button type="button" class="danger" id="pw-remove">Remove password</button>` : ''}</div>
       </form>
@@ -1559,10 +1570,16 @@ curl "${origin}/api/stats/top/artists?period=month&limit=10" -H "Authorization: 
   rc && rc.addEventListener('click', async () => { if (confirm('Discard all listens waiting to be relayed?')) { await api('/api/relay/queue', { method: 'DELETE' }); render(); } });
   $('#f-pw', view).addEventListener('submit', async (e) => {
     e.preventDefault(); const f = new FormData(e.target);
-    await save({ password: f.get('password') }); render();
+    const body = { password: f.get('password') };
+    if (s.password_set) body.current_password = f.get('current_password') || '';
+    await save(body); render();
   });
   const rm = $('#pw-remove', view);
-  rm && rm.addEventListener('click', async () => { if (confirm('Remove the password? The interface will be open to everyone.')) { await save({ password: '' }); render(); } });
+  rm && rm.addEventListener('click', async () => {
+    const cur = new FormData($('#f-pw', view)).get('current_password') || '';
+    if (!cur) { toast('Enter your current password first', true); return; }
+    if (confirm('Remove the password? The interface will be open to everyone.')) { await save({ current_password: cur, password: '' }); render(); }
+  });
   $('#retry', view).addEventListener('click', async () => { await api('/api/enrich/retry', { method: 'POST' }); toast('Queued'); });
   $('#new-token', view).addEventListener('click', async () => {
     const name = prompt('Name for the new token (e.g. the client using it):', 'navidrome');
@@ -1592,7 +1609,8 @@ async function pageLogin(view, q) {
     try {
       await api('/api/login', { method: 'POST', body: { password: new FormData(e.target).get('password') } });
       await refreshMe();
-      navigate(q.get('next') || '/', true);
+      const next = q.get('next') || '/';
+      navigate(next.startsWith('/') && !next.startsWith('//') ? next : '/', true);
     } catch (err) { toast(err.message, true); }
   });
 }

@@ -5,11 +5,14 @@ package importer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"sync"
 	"time"
@@ -17,6 +20,25 @@ import (
 	"musicdiary/internal/lb"
 	"musicdiary/internal/store"
 )
+
+var apiKeyRe = regexp.MustCompile(`(?i)(api_key=)[^&\s"']+`)
+
+func redactErr(err error) error {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		cp := *ue
+		cp.URL = apiKeyRe.ReplaceAllString(cp.URL, "${1}…")
+		return &cp
+	}
+	msg := err.Error()
+	if red := apiKeyRe.ReplaceAllString(msg, "${1}…"); red != msg {
+		return errors.New(red)
+	}
+	return err
+}
 
 // Manager runs import jobs in the background.
 type Manager struct {
@@ -28,7 +50,19 @@ type Manager struct {
 }
 
 func NewManager(st *store.Store, onData func()) *Manager {
-	return &Manager{st: st, onData: onData, http: &http.Client{Timeout: 60 * time.Second}, cancel: map[int64]context.CancelFunc{}}
+	hc := &http.Client{
+		Timeout: 60 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("too many redirects")
+			}
+			if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+				return errors.New("disallowed redirect scheme")
+			}
+			return nil
+		},
+	}
+	return &Manager{st: st, onData: onData, http: hc, cancel: map[int64]context.CancelFunc{}}
 }
 
 // job tracks progress of one import and batches inserts.
@@ -163,7 +197,10 @@ func (m *Manager) getJSON(ctx context.Context, u string, header http.Header, v a
 			}
 			wait = 0
 		}
-		req, _ := http.NewRequestWithContext(ctx, "GET", u, nil)
+		req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
+		if err != nil {
+			return redactErr(err)
+		}
 		req.Header.Set("User-Agent", "musicdiary/1.0")
 		for k, vs := range header {
 			req.Header[k] = vs
@@ -173,7 +210,7 @@ func (m *Manager) getJSON(ctx context.Context, u string, header http.Header, v a
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			lastErr = err
+			lastErr = redactErr(err)
 			continue
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))

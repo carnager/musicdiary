@@ -19,7 +19,7 @@ import (
 type Store struct {
 	db  *sql.DB
 	wmu sync.Mutex
-	loc *time.Location
+	loc atomic.Pointer[time.Location]
 	ver atomic.Int64
 }
 
@@ -210,6 +210,11 @@ CREATE TABLE IF NOT EXISTS relay_queue (
 	attempts   INTEGER NOT NULL DEFAULT 0,
 	next_try   INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS sessions (
+	id         TEXT PRIMARY KEY,
+	expires_at INTEGER NOT NULL
+);
 `
 
 // Open opens (and migrates) the database at path.
@@ -237,7 +242,9 @@ func Open(path string, loc *time.Location) (*Store, error) {
 	if loc == nil {
 		loc = time.Local
 	}
-	return &Store{db: db, loc: loc}, nil
+	st := &Store{db: db}
+	st.loc.Store(loc)
+	return st, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -255,9 +262,18 @@ func (s *Store) MarkInterruptedJobs() {
 func (s *Store) DB() *sql.DB { return s.db }
 
 // Location is the time zone used for all calendar based statistics.
-func (s *Store) Location() *time.Location { return s.loc }
+func (s *Store) Location() *time.Location {
+	if loc := s.loc.Load(); loc != nil {
+		return loc
+	}
+	return time.Local
+}
 
-func (s *Store) SetLocation(loc *time.Location) { s.loc = loc }
+func (s *Store) SetLocation(loc *time.Location) {
+	if loc != nil {
+		s.loc.Store(loc)
+	}
+}
 
 // Write runs fn inside a serialized write transaction.
 func (s *Store) Write(ctx context.Context, fn func(tx *sql.Tx) error) error {

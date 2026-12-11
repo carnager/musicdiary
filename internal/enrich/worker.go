@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -220,15 +221,37 @@ func soft(err error) error {
 	return err
 }
 
+func safeHTTPURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return ""
+	}
+	return u.String()
+}
+
+func hostMatches(raw, domain string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	return h == domain || strings.HasSuffix(h, "."+domain)
+}
+
 func (e *Enricher) artist(ctx context.Context, t *store.EnrichTarget) error {
 	info := map[string]any{}
 	mbid := t.MBID
+	if mbid != "" && !store.IsValidMBID(mbid) {
+		mbid = ""
+	}
 	if mbid == "" {
 		id, err := e.c.mbSearchArtist(ctx, t.Name)
 		if soft(err) != nil {
 			return err
 		}
-		mbid = id
+		if store.IsValidMBID(id) {
+			mbid = id
+		}
 	}
 	if mbid != "" {
 		a, err := e.c.mbArtist(ctx, mbid)
@@ -257,25 +280,28 @@ func (e *Enricher) artist(ctx context.Context, t *store.EnrichTarget) error {
 			links := map[string]string{}
 			var wikidata string
 			for _, r := range a.Relations {
-				u := r.URL.Resource
+				u := safeHTTPURL(r.URL.Resource)
+				if u == "" {
+					continue
+				}
 				switch {
 				case r.Type == "wikidata":
 					wikidata = u
 				case r.Type == "official homepage":
 					links["homepage"] = u
-				case strings.Contains(u, "bandcamp.com"):
+				case hostMatches(u, "bandcamp.com"):
 					links["bandcamp"] = u
-				case strings.Contains(u, "discogs.com"):
+				case hostMatches(u, "discogs.com"):
 					links["discogs"] = u
-				case strings.Contains(u, "open.spotify.com"):
+				case hostMatches(u, "open.spotify.com"):
 					links["spotify"] = u
-				case strings.Contains(u, "soundcloud.com"):
+				case hostMatches(u, "soundcloud.com"):
 					links["soundcloud"] = u
-				case strings.Contains(u, "youtube.com"):
+				case hostMatches(u, "youtube.com"):
 					links["youtube"] = u
-				case strings.Contains(u, "last.fm"):
+				case hostMatches(u, "last.fm"):
 					links["lastfm"] = u
-				case strings.Contains(u, "instagram.com"):
+				case hostMatches(u, "instagram.com"):
 					links["instagram"] = u
 				}
 			}
@@ -288,7 +314,9 @@ func (e *Enricher) artist(ctx context.Context, t *store.EnrichTarget) error {
 				}
 				if bio, page, err := e.c.wikipediaBio(ctx, wikidata, lang); err == nil && bio != "" {
 					info["bio"] = bio
-					info["bio_url"] = page
+					if safePage := safeHTTPURL(page); safePage != "" {
+						info["bio_url"] = safePage
+					}
 				}
 			}
 		}
@@ -305,7 +333,7 @@ func (e *Enricher) artist(ctx context.Context, t *store.EnrichTarget) error {
 			if u := bestImage(fa.Backgrounds); u != "" && e.c.download(ctx, e.c.fanart, u, e.ImagePath("artist", t.ID, "bg")) == nil {
 				info["background"] = true
 			}
-			if u := bestImage(fa.Logos); u != "" {
+			if u := safeHTTPURL(bestImage(fa.Logos)); u != "" {
 				info["logo"] = u
 			}
 		} else if soft(err) != nil {
@@ -314,7 +342,9 @@ func (e *Enricher) artist(ctx context.Context, t *store.EnrichTarget) error {
 	}
 	dz, err := e.c.deezerArtist(ctx, t.Name)
 	if err == nil {
-		info["deezer_url"] = dz.Link
+		if u := safeHTTPURL(dz.Link); u != "" {
+			info["deezer_url"] = u
+		}
 		info["deezer_fans"] = dz.NbFan
 		if image == "" && dz.PictureXL != "" && !strings.Contains(dz.PictureXL, "/artist//") {
 			if e.c.download(ctx, e.c.deezer, dz.PictureXL, dst) == nil {
@@ -330,23 +360,34 @@ func (e *Enricher) artist(ctx context.Context, t *store.EnrichTarget) error {
 func (e *Enricher) album(ctx context.Context, t *store.EnrichTarget) error {
 	info := map[string]any{}
 	rgid := t.RGMBID
+	if rgid != "" && !store.IsValidMBID(rgid) {
+		rgid = ""
+	}
+	releaseMBID := t.MBID
+	if releaseMBID != "" && !store.IsValidMBID(releaseMBID) {
+		releaseMBID = ""
+	}
+	artistMBID := t.ArtistMBID
+	if artistMBID != "" && !store.IsValidMBID(artistMBID) {
+		artistMBID = ""
+	}
 	var rg *mbReleaseGroup
 	var err error
-	if rgid == "" && t.MBID != "" {
-		rg, err = e.c.mbReleaseGroupOfRelease(ctx, t.MBID)
+	if rgid == "" && releaseMBID != "" {
+		rg, err = e.c.mbReleaseGroupOfRelease(ctx, releaseMBID)
 		if soft(err) != nil {
 			return err
 		}
-		if rg != nil {
+		if rg != nil && store.IsValidMBID(rg.ID) {
 			rgid = rg.ID
 		}
 	}
 	if rgid == "" {
-		rg, err = e.c.mbSearchReleaseGroup(ctx, t.ArtistName, t.ArtistMBID, t.Name)
+		rg, err = e.c.mbSearchReleaseGroup(ctx, t.ArtistName, artistMBID, t.Name)
 		if soft(err) != nil {
 			return err
 		}
-		if rg != nil {
+		if rg != nil && store.IsValidMBID(rg.ID) {
 			rgid = rg.ID
 		}
 	}
@@ -361,7 +402,7 @@ func (e *Enricher) album(ctx context.Context, t *store.EnrichTarget) error {
 			rg = full
 		}
 	}
-	if rg != nil && rg.ID != "" {
+	if rg != nil && store.IsValidMBID(rg.ID) {
 		info["release_group_mbid"] = rg.ID
 		info["type"] = rg.PrimaryType
 		info["secondary_types"] = rg.SecondaryTypes
@@ -388,14 +429,16 @@ func (e *Enricher) album(ctx context.Context, t *store.EnrichTarget) error {
 			log.Printf("coverartarchive %s: %v", rgid, err)
 		}
 	}
-	if image == "" && t.MBID != "" {
-		if e.c.download(ctx, nil, "https://coverartarchive.org/release/"+t.MBID+"/front-500", dst) == nil {
+	if image == "" && releaseMBID != "" {
+		if e.c.download(ctx, nil, "https://coverartarchive.org/release/"+releaseMBID+"/front-500", dst) == nil {
 			image, source = filepath.Base(dst), "coverartarchive"
 		}
 	}
 	dz, err := e.c.deezerAlbum(ctx, t.ArtistName, t.Name)
 	if err == nil {
-		info["deezer_url"] = dz.Link
+		if u := safeHTTPURL(dz.Link); u != "" {
+			info["deezer_url"] = u
+		}
 		if image == "" && dz.CoverXL != "" {
 			if e.c.download(ctx, e.c.deezer, dz.CoverXL, dst) == nil {
 				image, source = filepath.Base(dst), "deezer"
@@ -405,8 +448,8 @@ func (e *Enricher) album(ctx context.Context, t *store.EnrichTarget) error {
 		return err
 	}
 	if image == "" && rgid != "" {
-		if key := e.st.Setting("fanart_key"); key != "" && t.ArtistMBID != "" {
-			if fa, err := e.c.fanartArtist(ctx, key, t.ArtistMBID); err == nil {
+		if key := e.st.Setting("fanart_key"); key != "" && artistMBID != "" {
+			if fa, err := e.c.fanartArtist(ctx, key, artistMBID); err == nil {
 				if al, ok := fa.Albums[rgid]; ok {
 					if u := bestImage(al.Covers); u != "" && e.c.download(ctx, e.c.fanart, u, dst) == nil {
 						image, source = filepath.Base(dst), "fanart.tv"

@@ -48,12 +48,42 @@ func importFile(j *job, p string) error {
 	}
 }
 
+const (
+	maxZipFiles      = 2000
+	maxZipBytes      = 2 << 30 // 2 GiB total uncompressed archive data
+	maxFeedbackBytes = 64 << 20
+)
+
+type budgetReader struct {
+	r   io.Reader
+	rem *int64
+}
+
+func (b *budgetReader) Read(p []byte) (int, error) {
+	if *b.rem <= 0 {
+		return 0, fmt.Errorf("archive exceeds maximum uncompressed size")
+	}
+	if int64(len(p)) > *b.rem {
+		p = p[:*b.rem]
+	}
+	n, err := b.r.Read(p)
+	*b.rem -= int64(n)
+	return n, err
+}
+
 func importZip(j *job, zr *zip.Reader) error {
+	if len(zr.File) > maxZipFiles {
+		return fmt.Errorf("archive contains too many files (%d)", len(zr.File))
+	}
 	files := append([]*zip.File(nil), zr.File...)
 	sort.Slice(files, func(a, b int) bool { return files[a].Name < files[b].Name })
+	budget := int64(maxZipBytes)
 	var feedback []*zip.File
 	found := false
 	for _, zf := range files {
+		if j.ctx.Err() != nil {
+			return j.ctx.Err()
+		}
 		name := strings.ToLower(zf.Name)
 		if zf.FileInfo().IsDir() {
 			continue
@@ -73,7 +103,7 @@ func importZip(j *job, zr *zip.Reader) error {
 			return err
 		}
 		j.progress("reading " + zf.Name)
-		err = importStream(j, rc, zf.Name)
+		err = importStream(j, &budgetReader{r: rc, rem: &budget}, zf.Name)
 		rc.Close()
 		if err != nil {
 			return fmt.Errorf("%s: %w", zf.Name, err)
@@ -84,12 +114,15 @@ func importZip(j *job, zr *zip.Reader) error {
 		return err
 	}
 	for _, zf := range feedback {
+		if j.ctx.Err() != nil {
+			return j.ctx.Err()
+		}
 		rc, err := zf.Open()
 		if err != nil {
 			return err
 		}
 		j.progress("reading " + zf.Name)
-		err = importFeedback(j, rc)
+		err = importFeedback(j, &budgetReader{r: rc, rem: &budget})
 		rc.Close()
 		if err != nil {
 			return err
@@ -154,27 +187,38 @@ func importStream(j *job, r io.Reader, name string) error {
 }
 
 func importFeedback(j *job, r io.Reader) error {
-	br := bufio.NewReader(r)
-	head, _ := br.Peek(16)
-	var items []lb.Feedback
-	if bytes.HasPrefix(bytes.TrimSpace(head), []byte("[")) {
-		if err := json.NewDecoder(br).Decode(&items); err != nil {
+	br := bufio.NewReader(io.LimitReader(r, maxFeedbackBytes))
+	head, _ := br.Peek(64)
+	trimmed := bytes.TrimLeft(head, " \t\r\n\xef\xbb\xbf")
+	if bytes.HasPrefix(trimmed, []byte("[")) {
+		dec := json.NewDecoder(br)
+		if _, err := dec.Token(); err != nil {
 			return err
 		}
-	} else {
-		sc := bufio.NewScanner(br)
-		sc.Buffer(make([]byte, 1<<20), 16<<20)
-		for sc.Scan() {
-			var f lb.Feedback
-			if json.Unmarshal(sc.Bytes(), &f) == nil {
-				items = append(items, f)
+		for dec.More() {
+			if j.ctx.Err() != nil {
+				return j.ctx.Err()
 			}
+			var f lb.Feedback
+			if err := dec.Decode(&f); err != nil {
+				return err
+			}
+			j.loveFeedback(f)
+		}
+		return nil
+	}
+	sc := bufio.NewScanner(br)
+	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	for sc.Scan() {
+		if j.ctx.Err() != nil {
+			return j.ctx.Err()
+		}
+		var f lb.Feedback
+		if json.Unmarshal(sc.Bytes(), &f) == nil {
+			j.loveFeedback(f)
 		}
 	}
-	for _, f := range items {
-		j.loveFeedback(f)
-	}
-	return nil
+	return sc.Err()
 }
 
 func importCSV(j *job, r io.Reader) error {
@@ -263,6 +307,9 @@ func importScrobblerLog(j *job, r io.Reader) error {
 	sc := bufio.NewScanner(r)
 	utc := false
 	for sc.Scan() {
+		if j.ctx.Err() != nil {
+			return j.ctx.Err()
+		}
 		line := sc.Text()
 		if strings.HasPrefix(line, "#") {
 			if strings.Contains(line, "#TZ/UTC") {

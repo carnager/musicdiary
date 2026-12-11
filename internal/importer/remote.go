@@ -151,7 +151,10 @@ func (m *Manager) StartListenBrainz(p ListenBrainzParams) (int64, error) {
 	if p.BaseURL == "" {
 		p.BaseURL = "https://api.listenbrainz.org"
 	}
-	p.BaseURL = strings.TrimRight(p.BaseURL, "/")
+	p.BaseURL = strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
+	if pu, err := url.Parse(p.BaseURL); err != nil || (pu.Scheme != "http" && pu.Scheme != "https") || pu.Host == "" {
+		return 0, errors.New("base_url must be a valid http:// or https:// URL")
+	}
 	hdr := http.Header{}
 	if p.Token != "" {
 		hdr.Set("Authorization", "Token "+p.Token)
@@ -205,6 +208,9 @@ func (m *Manager) StartListenBrainz(p ListenBrainzParams) (int64, error) {
 				}
 				if oldest >= maxTS {
 					oldest = maxTS - 1
+				}
+				if oldest <= 0 || (p.Since > 0 && oldest <= p.Since) {
+					break
 				}
 				maxTS = oldest
 			}
@@ -264,6 +270,10 @@ func (j *job) resolvePendingLoves() error {
 	for i, f := range j.pendingLoves {
 		if j.ctx.Err() != nil {
 			return j.ctx.Err()
+		}
+		if !store.IsValidMBID(f.RecordingMBID) {
+			j.unresolvedLoves++
+			continue
 		}
 		j.progress(fmt.Sprintf("resolving loved tracks on MusicBrainz: %d of %d", i+1, len(j.pendingLoves)))
 		if err := ratelimit.MusicBrainz.Wait(j.ctx); err != nil {

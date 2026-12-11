@@ -58,6 +58,7 @@ func (s *Store) EntityPeriodStats(ctx context.Context, col string, id int64, r R
 	}
 	es.Seconds = secs.Int64
 
+	loc := s.Location()
 	months := map[string]int64{}
 	rows, err := s.db.QueryContext(ctx, `SELECT listened_at FROM `+src+` WHERE `+col+`=? AND listened_at>=? AND listened_at<?`, id, r.From, r.To)
 	if err != nil {
@@ -67,7 +68,7 @@ func (s *Store) EntityPeriodStats(ctx context.Context, col string, id int64, r R
 	var ts int64
 	for rows.Next() {
 		rows.Scan(&ts)
-		k := time.Unix(ts, 0).In(s.loc).Format("2006-01")
+		k := time.Unix(ts, 0).In(loc).Format("2006-01")
 		months[k]++
 		if months[k] > es.PeakPlays || (months[k] == es.PeakPlays && k < es.PeakMonth) {
 			es.PeakPlays, es.PeakMonth = months[k], k

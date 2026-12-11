@@ -3,11 +3,17 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
 	"time"
 )
+
+// ErrRangeTooLarge is returned when a requested timeline would produce too many buckets.
+var ErrRangeTooLarge = errors.New("range too large for requested bucket unit")
+
+const maxBuckets = 2000
 
 // Range is a half open time interval [From, To) with its preceding interval
 // of the same length, used for comparisons.
@@ -39,13 +45,16 @@ func startOfWeek(t time.Time) time.Time {
 // 7d, 30d, 90d, 365d or custom (using from/to as YYYY-MM-DD). anchor is a
 // YYYY-MM-DD date selecting which calendar period is shown (default today).
 func (s *Store) ParseRange(period, anchor, from, to string) (Range, error) {
-	loc := s.loc
+	loc := s.Location()
 	now := time.Now().In(loc)
 	at := now
 	if anchor != "" {
 		t, err := time.ParseInLocation("2006-01-02", anchor, loc)
 		if err != nil {
 			return Range{}, fmt.Errorf("bad date %q", anchor)
+		}
+		if t.Year() < 1970 || t.Year() > 2100 {
+			return Range{}, fmt.Errorf("date %q out of range", anchor)
 		}
 		at = t
 	}
@@ -107,6 +116,9 @@ func (s *Store) ParseRange(period, anchor, from, to string) (Range, error) {
 		t, err2 := time.ParseInLocation("2006-01-02", to, loc)
 		if err1 != nil || err2 != nil || !t.After(f.Add(-time.Second)) {
 			return Range{}, fmt.Errorf("custom range needs from and to as YYYY-MM-DD")
+		}
+		if f.Year() < 1970 || t.Year() > 2100 {
+			return Range{}, fmt.Errorf("custom range dates must be between 1970 and 2100")
 		}
 		start, end = f, t.AddDate(0, 0, 1)
 		pstart = start.Add(-end.Sub(start))
@@ -265,6 +277,7 @@ func argmax(v []int) int {
 }
 
 func (s *Store) eachListenTime(ctx context.Context, from, to int64, fn func(time.Time)) error {
+	loc := s.Location()
 	rows, err := s.db.QueryContext(ctx, `SELECT listened_at FROM listens WHERE listened_at>=? AND listened_at<?`, from, to)
 	if err != nil {
 		return err
@@ -275,7 +288,7 @@ func (s *Store) eachListenTime(ctx context.Context, from, to int64, fn func(time
 		if err := rows.Scan(&ts); err != nil {
 			return err
 		}
-		fn(time.Unix(ts, 0).In(s.loc))
+		fn(time.Unix(ts, 0).In(loc))
 	}
 	return rows.Err()
 }
@@ -464,11 +477,15 @@ func bucketEndDate(t time.Time, unit string) time.Time {
 }
 
 // buckets builds empty, contiguous buckets covering r.
-func (s *Store) buckets(r Range, unit string) ([]Bucket, map[int64]int) {
+func (s *Store) buckets(r Range, unit string) ([]Bucket, map[int64]int, error) {
+	loc := s.Location()
 	var out []Bucket
 	idx := map[int64]int{}
-	end := time.Unix(r.To, 0).In(s.loc)
-	for t := s.bucketStart(time.Unix(r.From, 0).In(s.loc), unit); t.Before(end); t = nextBucket(t, unit) {
+	end := time.Unix(r.To, 0).In(loc)
+	for t := s.bucketStart(time.Unix(r.From, 0).In(loc), unit); t.Before(end); t = nextBucket(t, unit) {
+		if len(out) >= maxBuckets {
+			return nil, nil, ErrRangeTooLarge
+		}
 		idx[t.Unix()] = len(out)
 		out = append(out, Bucket{
 			Start: t.Unix(),
@@ -477,7 +494,7 @@ func (s *Store) buckets(r Range, unit string) ([]Bucket, map[int64]int) {
 			Label: bucketLabel(t, unit),
 		})
 	}
-	return out, idx
+	return out, idx, nil
 }
 
 type Timeline struct {
@@ -492,7 +509,11 @@ func (s *Store) Timeline(ctx context.Context, r Range, unit, filterCol string, f
 	if unit == "" {
 		unit = r.Bucket
 	}
-	bs, idx := s.buckets(r, unit)
+	bs, idx, err := s.buckets(r, unit)
+	if err != nil {
+		return nil, err
+	}
+	loc := s.Location()
 	q := `SELECT listened_at FROM listens WHERE listened_at>=? AND listened_at<?`
 	args := []any{r.From, r.To}
 	switch filterCol {
@@ -511,7 +532,7 @@ func (s *Store) Timeline(ctx context.Context, r Range, unit, filterCol string, f
 	var ts int64
 	for rows.Next() {
 		rows.Scan(&ts)
-		b := s.bucketStart(time.Unix(ts, 0).In(s.loc), unit).Unix()
+		b := s.bucketStart(time.Unix(ts, 0).In(loc), unit).Unix()
 		if i, ok := idx[b]; ok {
 			bs[i].Listens++
 		}
@@ -657,8 +678,15 @@ func (s *Store) Discoveries(ctx context.Context, r Range, limit int) (*Discoveri
 	if unit == "hour" {
 		unit = "day"
 	}
-	bs, idx := s.buckets(r, unit)
-	bt, idxT := s.buckets(r, unit)
+	bs, idx, err := s.buckets(r, unit)
+	if err != nil {
+		return nil, err
+	}
+	bt, idxT, err := s.buckets(r, unit)
+	if err != nil {
+		return nil, err
+	}
+	loc := s.Location()
 	fill := func(q string, b []Bucket, ix map[int64]int) {
 		rows, err := s.db.QueryContext(ctx, q, r.From, r.To)
 		if err != nil {
@@ -668,7 +696,7 @@ func (s *Store) Discoveries(ctx context.Context, r Range, limit int) (*Discoveri
 		var ts int64
 		for rows.Next() {
 			rows.Scan(&ts)
-			k := s.bucketStart(time.Unix(ts, 0).In(s.loc), unit).Unix()
+			k := s.bucketStart(time.Unix(ts, 0).In(loc), unit).Unix()
 			if i, ok := ix[k]; ok {
 				b[i].Listens++
 			}
@@ -711,9 +739,10 @@ func (s *Store) EntityStats(ctx context.Context, col string, id int64) (*EntityS
 	if total > 0 {
 		es.Share = float64(plays) / float64(total)
 	}
-	now := time.Now().In(s.loc)
-	y := time.Date(now.Year(), 1, 1, 0, 0, 0, 0, s.loc).Unix()
-	m := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, s.loc).Unix()
+	loc := s.Location()
+	now := time.Now().In(loc)
+	y := time.Date(now.Year(), 1, 1, 0, 0, 0, 0, loc).Unix()
+	m := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, loc).Unix()
 	s.db.QueryRowContext(ctx, `SELECT count(*) FROM `+src+` WHERE `+col+`=? AND listened_at>=?`, id, y).Scan(&es.ThisYear)
 	s.db.QueryRowContext(ctx, `SELECT count(*) FROM `+src+` WHERE `+col+`=? AND listened_at>=?`, id, m).Scan(&es.ThisMonth)
 	months := map[string]int64{}
@@ -725,7 +754,7 @@ func (s *Store) EntityStats(ctx context.Context, col string, id int64) (*EntityS
 	var ts int64
 	for rows.Next() {
 		rows.Scan(&ts)
-		k := time.Unix(ts, 0).In(s.loc).Format("2006-01")
+		k := time.Unix(ts, 0).In(loc).Format("2006-01")
 		months[k]++
 		if months[k] > es.PeakPlays || (months[k] == es.PeakPlays && k < es.PeakMonth) {
 			es.PeakPlays, es.PeakMonth = months[k], k
@@ -736,14 +765,16 @@ func (s *Store) EntityStats(ctx context.Context, col string, id int64) (*EntityS
 
 // FirstListenDate is used by the all-time timeline of detail pages.
 func (s *Store) EntityRange(col string, id int64) (Range, error) {
+	loc := s.Location()
 	table := map[string]string{"artist_id": "artists", "album_id": "albums", "track_id": "tracks"}[col]
 	var first, last sql.NullInt64
 	s.db.QueryRow(`SELECT first_listen, last_listen FROM `+table+` WHERE id=?`, id).Scan(&first, &last)
 	if !first.Valid {
 		return Range{}, ErrNotFound
 	}
-	start := time.Date(time.Unix(first.Int64, 0).In(s.loc).Year(), time.Unix(first.Int64, 0).In(s.loc).Month(), 1, 0, 0, 0, 0, s.loc)
-	end := startOfDay(time.Now().In(s.loc)).AddDate(0, 0, 1)
+	ft := time.Unix(first.Int64, 0).In(loc)
+	start := time.Date(ft.Year(), ft.Month(), 1, 0, 0, 0, 0, loc)
+	end := startOfDay(time.Now().In(loc)).AddDate(0, 0, 1)
 	r := Range{Period: "all", From: start.Unix(), To: end.Unix(), Bucket: "month"}
 	if end.Sub(start) > 8*365*24*time.Hour {
 		r.Bucket = "year"

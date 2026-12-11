@@ -2,6 +2,7 @@ package enrich
 
 import (
 	"context"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -298,10 +299,19 @@ type wikiSummary struct {
 	} `json:"content_urls"`
 }
 
+var (
+	wikidataQIDRe = regexp.MustCompile(`^Q[0-9]+$`)
+	wikiLangRe    = regexp.MustCompile(`^[a-z]{2,3}(-[a-z0-9]{2,8})?$`)
+)
+
 func (c *client) wikipediaBio(ctx context.Context, wikidataURL, lang string) (string, string, error) {
 	qid := wikidataURL[strings.LastIndex(wikidataURL, "/")+1:]
-	if !strings.HasPrefix(qid, "Q") {
+	if !wikidataQIDRe.MatchString(qid) {
 		return "", "", errNotFound
+	}
+	lang = strings.ToLower(strings.TrimSpace(lang))
+	if !wikiLangRe.MatchString(lang) {
+		lang = "en"
 	}
 	var wd struct {
 		Entities map[string]struct {
