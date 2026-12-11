@@ -121,3 +121,75 @@ func TestInsightsTagsMilestonesAndCollaborators(t *testing.T) {
 		t.Fatalf("ExportListens: %v", exported)
 	}
 }
+
+func TestTopIsNewVsReturning(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "md.db"), time.UTC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ts := func(y int, m time.Month, d int) int64 {
+		return time.Date(y, m, d, 12, 0, 0, 0, time.UTC).Unix()
+	}
+	ins := []ListenInput{
+		// Returning artist: first heard in 2006, skipped Nov 2026, played in Dec 2026.
+		{Artist: "Old Favorite", Track: "Classic", Album: "Debut", ListenedAt: ts(2006, 5, 1)},
+		{Artist: "Old Favorite", Track: "Classic", Album: "Debut", ListenedAt: ts(2026, 12, 5)},
+		{Artist: "Old Favorite", Track: "Classic", Album: "Debut", ListenedAt: ts(2026, 12, 6)},
+		// Continuing artist: played in Nov 2026 and Dec 2026.
+		{Artist: "Steady Band", Track: "Hit", Album: "LP", ListenedAt: ts(2026, 11, 10)},
+		{Artist: "Steady Band", Track: "Hit", Album: "LP", ListenedAt: ts(2026, 12, 7)},
+		// Brand-new artist: first ever listen in Dec 2026.
+		{Artist: "Fresh Act", Track: "First", Album: "EP", ListenedAt: ts(2026, 12, 8)},
+	}
+	if _, err := st.AddListens(ctx, ins); err != nil {
+		t.Fatal(err)
+	}
+
+	rDec, err := st.ParseRange("month", "2026-12-01", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"artists", "albums", "tracks"} {
+		top, err := st.Top(ctx, kind, rDec, 10, 0)
+		if err != nil {
+			t.Fatalf("Top(%s): %v", kind, err)
+		}
+		if len(top.Items) != 3 {
+			t.Fatalf("Top(%s): got %d items, want 3", kind, len(top.Items))
+		}
+		byName := map[string]TopItem{}
+		for _, it := range top.Items {
+			byName[it.Name] = it
+		}
+		oldKey := map[string]string{"artists": "Old Favorite", "albums": "Debut", "tracks": "Classic"}[kind]
+		steadyKey := map[string]string{"artists": "Steady Band", "albums": "LP", "tracks": "Hit"}[kind]
+		freshKey := map[string]string{"artists": "Fresh Act", "albums": "EP", "tracks": "First"}[kind]
+
+		if it := byName[oldKey]; it.PrevRank != nil || it.IsNew {
+			t.Errorf("%s %q: got PrevRank=%v IsNew=%v, want nil/false", kind, oldKey, it.PrevRank, it.IsNew)
+		}
+		if it := byName[steadyKey]; it.PrevRank == nil || it.IsNew {
+			t.Errorf("%s %q: got PrevRank=%v IsNew=%v, want non-nil/false", kind, steadyKey, it.PrevRank, it.IsNew)
+		}
+		if it := byName[freshKey]; it.PrevRank != nil || !it.IsNew {
+			t.Errorf("%s %q: got PrevRank=%v IsNew=%v, want nil/true", kind, freshKey, it.PrevRank, it.IsNew)
+		}
+	}
+
+	rAll, err := st.ParseRange("all", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	allTop, err := st.Top(ctx, "artists", rAll, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range allTop.Items {
+		if it.IsNew {
+			t.Errorf("all-time artist %q unexpectedly marked IsNew", it.Name)
+		}
+	}
+}

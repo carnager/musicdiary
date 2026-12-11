@@ -284,7 +284,8 @@ func (s *Store) eachListenTime(ctx context.Context, from, to int64, fn func(time
 
 type TopItem struct {
 	Rank     int         `json:"rank"`
-	PrevRank *int        `json:"prev_rank,omitempty"` // nil = new entry
+	PrevRank *int        `json:"prev_rank,omitempty"` // nil = not played in previous range
+	IsNew    bool        `json:"is_new,omitempty"`    // first ever listen falls in this range
 	ID       int64       `json:"id"`
 	Name     string      `json:"name"`
 	ArtistID int64       `json:"artist_id,omitempty"`
@@ -308,15 +309,15 @@ type TopList struct {
 func (s *Store) topQuery(kind string) (string, error) {
 	switch kind {
 	case "artists":
-		return `SELECT la.artist_id, a.name, 0, '', 0, count(*) c, sum(coalesce(t.duration_ms, 210000))/1000, a.image IS NOT NULL, 0, a.mbid
+		return `SELECT la.artist_id, a.name, 0, '', 0, count(*) c, sum(coalesce(t.duration_ms, 210000))/1000, a.image IS NOT NULL, 0, a.mbid, coalesce(a.first_listen, 0)
 			FROM listen_artists la JOIN artists a ON a.id=la.artist_id JOIN listens l ON l.id=la.listen_id JOIN tracks t ON t.id=l.track_id
 			WHERE la.listened_at>=? AND la.listened_at<? GROUP BY la.artist_id ORDER BY c DESC, a.name LIMIT ? OFFSET ?`, nil
 	case "albums":
-		return `SELECT l.album_id, al.title, a.id, a.name, 0, count(*) c, sum(coalesce(t.duration_ms, 210000))/1000, al.image IS NOT NULL, 0, al.mbid
+		return `SELECT l.album_id, al.title, a.id, a.name, 0, count(*) c, sum(coalesce(t.duration_ms, 210000))/1000, al.image IS NOT NULL, 0, al.mbid, coalesce(al.first_listen, 0)
 			FROM listens l JOIN albums al ON al.id=l.album_id JOIN artists a ON a.id=al.artist_id JOIN tracks t ON t.id=l.track_id
 			WHERE l.listened_at>=? AND l.listened_at<? AND l.album_id IS NOT NULL GROUP BY l.album_id ORDER BY c DESC, al.title LIMIT ? OFFSET ?`, nil
 	case "tracks":
-		return `SELECT l.track_id, t.title, a.id, t.credit, coalesce(max(l.album_id),0), count(*) c, sum(coalesce(t.duration_ms, 210000))/1000, 0, t.loved_at IS NOT NULL, t.mbid
+		return `SELECT l.track_id, t.title, a.id, t.credit, coalesce(max(l.album_id),0), count(*) c, sum(coalesce(t.duration_ms, 210000))/1000, 0, t.loved_at IS NOT NULL, t.mbid, coalesce(t.first_listen, 0)
 			FROM listens l JOIN tracks t ON t.id=l.track_id JOIN artists a ON a.id=t.artist_id
 			WHERE l.listened_at>=? AND l.listened_at<? GROUP BY l.track_id ORDER BY c DESC, t.title LIMIT ? OFFSET ?`, nil
 	}
@@ -336,10 +337,12 @@ func (s *Store) top(ctx context.Context, kind string, from, to int64, limit, off
 	out := []TopItem{}
 	for rows.Next() {
 		var it TopItem
-		if err := rows.Scan(&it.ID, &it.Name, &it.ArtistID, &it.Artist, &it.AlbumID, &it.Plays, &it.Seconds, &it.HasImage, &it.Loved, &it.MBID); err != nil {
+		var firstListen int64
+		if err := rows.Scan(&it.ID, &it.Name, &it.ArtistID, &it.Artist, &it.AlbumID, &it.Plays, &it.Seconds, &it.HasImage, &it.Loved, &it.MBID, &firstListen); err != nil {
 			return nil, err
 		}
 		it.Rank = offset + len(out) + 1
+		it.IsNew = firstListen >= from && firstListen < to
 		out = append(out, it)
 	}
 	if kind == "tracks" && len(out) > 0 {
@@ -370,7 +373,11 @@ func (s *Store) Top(ctx context.Context, kind string, r Range, limit, offset int
 		table = "listen_artists"
 	}
 	s.db.QueryRowContext(ctx, `SELECT count(DISTINCT `+col+`) FROM `+table+` WHERE listened_at>=? AND listened_at<?`, r.From, r.To).Scan(&tl.Total)
-	if r.Period != "all" && len(items) > 0 {
+	if r.Period == "all" {
+		for i := range tl.Items {
+			tl.Items[i].IsNew = false
+		}
+	} else if len(items) > 0 {
 		prev, err := s.top(ctx, kind, r.PrevFrom, r.PrevTo, 1000, 0)
 		if err == nil {
 			ranks := make(map[int64]int, len(prev))

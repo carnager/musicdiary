@@ -288,7 +288,11 @@ function artistLinks(it, idKey = 'artist_id', nameKey = 'artist') {
   return html`<a href="/artist/${it[idKey]}">${it[nameKey]}</a>`;
 }
 function movement(it) {
-  if (it.prev_rank === undefined || it.prev_rank === null) return html`<span class="mv new" title="New entry">new</span>`;
+  if (it.prev_rank === undefined || it.prev_rank === null) {
+    return it.is_new
+      ? html`<span class="mv new" title="First time in your diary">new</span>`
+      : html`<span class="mv same" title="Not played in previous period">—</span>`;
+  }
   const d = it.prev_rank - it.rank;
   if (d > 0) return html`<span class="mv up" title="Up from #${it.prev_rank}">▲${d}</span>`;
   if (d < 0) return html`<span class="mv down" title="Down from #${it.prev_rank}">▼${-d}</span>`;
@@ -628,7 +632,9 @@ async function pageOverview(view, q) {
     ${statCard('Artists', fmt(c.artists), c.artists, hasPrev ? p.artists : undefined, '', hasPrev ? fmt(p.artists) : undefined)}
     ${statCard('Albums', fmt(c.albums), c.albums, hasPrev ? p.albums : undefined, '', hasPrev ? fmt(p.albums) : undefined)}
     ${statCard('Tracks', fmt(c.tracks), c.tracks, hasPrev ? p.tracks : undefined, '', hasPrev ? fmt(p.tracks) : undefined)}
-    ${statCard('New artists', fmt(c.new_artists), c.new_artists, hasPrev ? p.new_artists : undefined, 'new', hasPrev ? fmt(p.new_artists) : undefined)}
+    ${r.period === 'all'
+      ? statCard('Active days', fmt(c.active_days), c.active_days, undefined)
+      : statCard('New artists', fmt(c.new_artists), c.new_artists, hasPrev ? p.new_artists : undefined, 'new', hasPrev ? fmt(p.new_artists) : undefined)}
   </div>
   ${noData ? html`<div class="card section">${empty('No listens in this period')}</div>` : html`
   <section class="section card">
@@ -664,7 +670,7 @@ async function pageOverview(view, q) {
       </div>
     </section>
   </div>
-  ${disc.new_artists.length ? html`<section class="section">
+  ${r.period !== 'all' && disc.new_artists.length ? html`<section class="section">
     <div class="section-head"><h2>New artists</h2><a class="more" href="/discoveries${qs}">More</a></div>
     <div class="tiles">${disc.new_artists.map((d) => tile('artist', d, { sub: html`<span class="tag new">new</span> ${plural(d.plays, 'play')}` }))}</div>
   </section>` : ''}
@@ -899,10 +905,16 @@ async function pageDiscoveries(view, q) {
     <div class="page-head"><div><h1 class="page-title">Discoveries</h1><div class="page-sub">${r.label}</div></div>${periodControl(r, pq)}</div>
     <div class="disc-hero">
       <div class="card share">
-        <div class="big">${pct(d.discovery_rate)}</div>
-        <div class="muted">of listens in this period were artists heard for the first time</div>
-        <div class="progress"><i style="width:${(100 * Math.min(1, d.discovery_rate)).toFixed(1)}%"></i></div>
-        <div class="faint small">${plural(d.new_artist_listens, 'scrobble')} of ${fmt(d.total_listens)}</div>
+        ${r.period === 'all' ? html`
+          <div class="big">${fmt(d.count_artists)}</div>
+          <div class="muted">artists discovered since ${new Date(r.from * 1000).getFullYear()}</div>
+          <div class="faint small">${plural(d.total_listens, 'scrobble')} across your full diary</div>
+        ` : html`
+          <div class="big">${pct(d.discovery_rate)}</div>
+          <div class="muted">of listens in this period were artists heard for the first time</div>
+          <div class="progress"><i style="width:${(100 * Math.min(1, d.discovery_rate)).toFixed(1)}%"></i></div>
+          <div class="faint small">${plural(d.new_artist_listens, 'scrobble')} of ${fmt(d.total_listens)}</div>
+        `}
       </div>
       <div class="disc-stats">
         ${statCard('New artists', fmt(d.count_artists), 0, undefined, 'new')}
