@@ -4,7 +4,7 @@
 }:
 let
   # Bumped with each release tag.
-  version = "1.2.1";
+  version = "1.2.2";
 in
 buildGoModule {
   pname = "musicdiary";

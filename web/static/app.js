@@ -1527,7 +1527,7 @@ async function pageSettings(view) {
         <label class="field">Username <span class="hint">used in profile &amp; ListenBrainz API URLs</span><input type="text" name="username" value="${s.username || ME.username}"></label>
         <label class="field">Time zone <span class="hint">for days, weeks and the listening clock</span><input type="text" name="timezone" list="tz" value="${s.timezone || ME.timezone}" placeholder="Europe/Berlin"></label>
         <datalist id="tz">${zones.map((z) => html`<option value="${z}">`)}</datalist>
-        <label class="check"><input type="checkbox" name="public" ${s.public === '1' ? raw('checked') : ''}> Public: anyone can view your diary without logging in</label>
+        <label class="check"><input type="checkbox" name="public" ${s.public === '1' ? raw('checked') : ''}> Public: anyone with your public link can view your diary without logging in</label>
         ${s.public === '1' ? html`<div class="row wrap"><span class="faint small">Public link:</span><code>${pubURL}</code><button type="button" class="icon-btn" data-copy="${pubURL}" title="Copy">${raw(icons.copy)}</button></div>` : ''}
         <div><button class="primary">Save</button></div>
       </form>
@@ -1724,13 +1724,12 @@ curl "${origin}/api/stats/top/artists?period=month&limit=10" -H "Authorization: 
 }
 
 async function pageLogin(view, q) {
-  const multi = !!(ME && ME.multi_user);
   view.innerHTML = html`<div class="login">
     <div class="brand-mark" style="margin:0 auto;width:54px;height:54px"><svg viewBox="0 0 32 32" style="width:54px;height:54px"><path d="M8 6h13a3 3 0 0 1 3 3v17a1 1 0 0 1-1 1H9a3 3 0 0 1-3-3V8a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M17 11v8.2a2.6 2.6 0 1 1-1.6-2.4V11h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
     <h1 class="page-title" style="margin-top:12px">musicdiary</h1>
     <form class="card" id="login">
-      ${multi ? html`<label class="field">Username<input type="text" name="username" required autofocus autocomplete="username"></label>` : ''}
-      <label class="field">Password<input type="password" name="password" ${multi ? '' : raw('autofocus')} required autocomplete="current-password"></label>
+      <label class="field">Username<input type="text" name="username" required autofocus autocomplete="username"></label>
+      <label class="field">Password<input type="password" name="password" required autocomplete="current-password"></label>
       <button class="primary">Log in</button>
     </form>
   </div>`.s;
@@ -1738,9 +1737,7 @@ async function pageLogin(view, q) {
     e.preventDefault();
     const f = new FormData(e.target);
     try {
-      const body = { password: f.get('password') };
-      if (multi) body.username = f.get('username');
-      await api('/api/login', { method: 'POST', body });
+      await api('/api/login', { method: 'POST', body: { username: f.get('username'), password: f.get('password') } });
       VIEW_USER = null;
       await refreshMe();
       const next = q.get('next') || '/';
@@ -1835,7 +1832,7 @@ function updateNavLinks() {
     const base = map[a.dataset.nav];
     if (base) a.setAttribute('href', scoped ? uHref(base) : base);
   });
-  const brandHref = ME?.authenticated ? '/' : (scoped ? uHref('/') : (ME?.can_read ? '/' : '/login'));
+  const brandHref = ME?.authenticated ? '/' : (scoped ? uHref('/') : '/login');
   $$('.brand').forEach((a) => a.setAttribute('href', brandHref));
 }
 
@@ -1849,10 +1846,10 @@ function updateChrome(path) {
   document.body.classList.toggle('no-search', !canRead || onLogin);
 
   const tr = $('#top-right');
-  const showAuth = ME && (ME.password_set || ME.multi_user);
   if (authed) {
-    tr.innerHTML = html`${ME.multi_user ? html`<a class="user-pill" href="/" title="Your diary">${ME.username}</a>` : ''}${showAuth ? html`<button class="ghost small" id="logout">Log out</button>` : ''}`.s;
-  } else if (showAuth && !onLogin) {
+    const showLogout = ME.password_set || ME.multi_user;
+    tr.innerHTML = html`${ME.multi_user ? html`<a class="user-pill" href="/" title="Your diary">${ME.username}</a>` : ''}${showLogout ? html`<button class="ghost small" id="logout">Log out</button>` : ''}`.s;
+  } else if (!onLogin) {
     tr.innerHTML = html`<a class="btn small" href="/login">Log in</a>`.s;
   } else {
     tr.innerHTML = '';

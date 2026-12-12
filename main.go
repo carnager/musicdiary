@@ -25,7 +25,7 @@ import (
 	"musicdiary/web"
 )
 
-var version = "1.2.1"
+var version = "1.2.2"
 
 func env(k, def string) string {
 	if v := os.Getenv(k); v != "" {

@@ -271,17 +271,42 @@ func TestPrivateModeInfoDisclosureBlocked(t *testing.T) {
 	st.SetUserUsername(1, "alice")
 	st.AddListens(context.Background(), 1, []store.ListenInput{{Artist: "Radiohead", Track: "Nude", ListenedAt: time.Now().Unix()}})
 
-	// /api/me must not leak username, listens, or timezone when unauthenticated in private mode.
-	me := getJSON(t, srv, "/api/me", 200)
-	if _, ok := me["username"]; ok {
-		t.Fatalf("/api/me leaked username in private mode: %v", me)
+	// /api/me must not leak user or server auth details when unauthenticated.
+	checkMinimalMe := func(label string, me map[string]any) {
+		t.Helper()
+		for _, k := range []string{"username", "listens", "timezone", "password_set", "multi_user", "public", "version", "viewing"} {
+			if _, ok := me[k]; ok {
+				t.Fatalf("%s: /api/me leaked %q: %v", label, k, me)
+			}
+		}
+		if me["authenticated"] != false || me["can_read"] != false {
+			t.Fatalf("%s: unexpected /api/me: %v", label, me)
+		}
 	}
-	if _, ok := me["listens"]; ok {
-		t.Fatalf("/api/me leaked listens in private mode: %v", me)
+	checkMinimalMe("private", getJSON(t, srv, "/api/me", 200))
+
+	// Even in single-user mode with a public profile, base URL requires login and
+	// /api/me does not leak anything; only the explicit ?user= public link works.
+	st.SetUserPublic(1, true)
+	checkMinimalMe("single-user-public-base", getJSON(t, srv, "/api/me", 200))
+	getJSON(t, srv, "/api/stats/overview?period=all", 401)
+	if got := srv.initialBodyClass(httptest.NewRequest("GET", "/", nil)); got != "no-auth no-read no-search" {
+		t.Fatalf("single-user public / body class = %q, want no-auth no-read no-search", got)
 	}
-	if _, ok := me["timezone"]; ok {
-		t.Fatalf("/api/me leaked timezone in private mode: %v", me)
+	if got := srv.initialBodyClass(httptest.NewRequest("GET", "/u/alice", nil)); got != "no-auth" {
+		t.Fatalf("single-user public /u/alice body class = %q, want no-auth", got)
 	}
+	mePub := getJSON(t, srv, "/api/me?user=alice", 200)
+	if mePub["authenticated"] != false || mePub["can_read"] != true {
+		t.Fatalf("public /api/me?user=alice = %v", mePub)
+	}
+	for _, k := range []string{"password_set", "multi_user", "version"} {
+		if _, ok := mePub[k]; ok {
+			t.Fatalf("/api/me?user=alice leaked %q: %v", k, mePub)
+		}
+	}
+	getJSON(t, srv, "/api/stats/overview?period=all&user=alice", 200)
+	st.SetUserPublic(1, false)
 
 	// /1/latest-import must require auth in private mode.
 	getJSON(t, srv, "/1/latest-import", 401)

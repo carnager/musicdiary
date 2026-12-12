@@ -292,10 +292,6 @@ func (s *Server) initialBodyClass(r *http.Request) string {
 		}
 	} else if actor != nil {
 		target = actor
-	} else if s.st.UserCount() == 1 {
-		if u, err := s.st.DefaultUser(); err == nil && u.Public {
-			target = u
-		}
 	}
 	var cls []string
 	if actor == nil {

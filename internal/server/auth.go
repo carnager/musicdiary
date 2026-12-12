@@ -188,11 +188,6 @@ func (s *Server) resolveReadTarget(r *http.Request, actor *store.User) (*store.U
 	if actor != nil {
 		return actor, 0, ""
 	}
-	if s.st.UserCount() == 1 {
-		if u, err := s.st.DefaultUser(); err == nil && u.Public {
-			return u, 0, ""
-		}
-	}
 	return nil, 401, "login required"
 }
 

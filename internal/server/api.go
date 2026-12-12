@@ -113,38 +113,21 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	actor, _ := s.resolveActor(r)
 	target, _, _ := s.resolveReadTarget(r, actor)
-	multiUser := s.st.UserCount() > 1
-
-	pwSet := true
-	if actor != nil {
-		pwSet = actor.PasswordSet()
-	} else if !multiUser {
-		if def, err := s.st.DefaultUser(); err == nil {
-			pwSet = def.PasswordSet()
-		}
-	}
 
 	out := map[string]any{
-		"password_set":  pwSet,
-		"multi_user":    multiUser,
 		"authenticated": actor != nil,
 		"can_read":      target != nil,
 	}
 	if actor != nil {
 		n, _ := s.st.ListenCount(r.Context(), actor.ID)
+		out["password_set"] = actor.PasswordSet()
+		out["multi_user"] = s.st.UserCount() > 1
 		out["username"] = actor.Username
 		out["is_admin"] = actor.IsAdmin
 		out["public"] = actor.Public
 		out["version"] = s.version
 		out["listens"] = n
 		out["timezone"] = s.st.UserLocation(actor.ID).String()
-	} else if target != nil {
-		n, _ := s.st.ListenCount(r.Context(), target.ID)
-		out["public"] = true
-		out["username"] = target.Username
-		out["version"] = s.version
-		out["listens"] = n
-		out["timezone"] = s.st.UserLocation(target.ID).String()
 	}
 	if strings.TrimSpace(r.URL.Query().Get("user")) != "" && target != nil {
 		n, _ := s.st.ListenCount(r.Context(), target.ID)
