@@ -133,6 +133,8 @@ func TestInsightsTagsMilestonesAndExportAPI(t *testing.T) {
 	sr, _ := st.Search(ctx, 1, "Radiohead", 1)
 	aid := sr.Artists[0].ID
 	st.SaveArtistEnrichment(aid, "", "", "", map[string]any{"genres": []string{"Art Rock"}, "area": "United Kingdom"})
+	alSR, _ := st.Search(ctx, 1, "In Rainbows", 1)
+	st.SaveAlbumEnrichment(alSR.Albums[0].ID, "", "", "", "", map[string]any{"tags": []string{"rollingstone.de"}})
 
 	// Insights
 	insRes := getJSON(t, srv, "/api/stats/insights", 200)
@@ -145,6 +147,17 @@ func TestInsightsTagsMilestonesAndExportAPI(t *testing.T) {
 	tagRes := getJSON(t, srv, "/api/tags/art%20rock", 200)
 	if int(tagRes["plays"].(float64)) != 2 {
 		t.Fatalf("tag plays = %v, want 2", tagRes["plays"])
+	}
+
+	// Album-only tag still returns a JSON array (not null) for artists.
+	albumTagRes := getJSON(t, srv, "/api/tags/rollingstone.de", 200)
+	artistsSlice, ok := albumTagRes["artists"].([]any)
+	if !ok || len(artistsSlice) != 0 {
+		t.Fatalf("album-only tag artists = %#v, want []", albumTagRes["artists"])
+	}
+	albumsSlice, ok := albumTagRes["albums"].([]any)
+	if !ok || len(albumsSlice) != 1 {
+		t.Fatalf("album-only tag albums = %#v, want 1 item", albumTagRes["albums"])
 	}
 
 	// Milestones

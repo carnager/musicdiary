@@ -292,9 +292,6 @@ func (s *Store) Insights(ctx context.Context, userID int64, r Range) (*Insights,
 			continue
 		}
 		src := info.Genres
-		if len(src) == 0 {
-			src = info.Tags
-		}
 		if len(src) > 0 {
 			in.TaggedArtists++
 			seen := map[string]bool{}
@@ -512,7 +509,7 @@ func (s *Store) TagDetail(ctx context.Context, userID int64, tag string, r Range
 		return nil, err
 	}
 	matchedArtists := map[int64]bool{}
-	var allArtists []TopItem
+	allArtists := []TopItem{}
 	for arows.Next() {
 		var it TopItem
 		var rawInfo string
@@ -567,7 +564,7 @@ func (s *Store) TagDetail(ctx context.Context, userID int64, tag string, r Range
 	if err != nil {
 		return nil, err
 	}
-	var allAlbums []TopItem
+	allAlbums := []TopItem{}
 	for alrows.Next() {
 		var it TopItem
 		var rawInfo string

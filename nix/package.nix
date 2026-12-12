@@ -23,7 +23,7 @@ buildGoModule {
   };
 
   # Changes with go.mod: run `nix build`, take the hash it reports.
-  vendorHash = "sha256-h49chNxOMzKUKN26Hf51eZjtfu7zIY0PRhI5w8XhDrQ=";
+  vendorHash = "sha256-s5hYiQQeTLoBm/NNv9V8poIg84oJNhWWTExfmktl5tM=";
 
   env.CGO_ENABLED = 0;
   ldflags = [

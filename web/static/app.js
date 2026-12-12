@@ -588,6 +588,207 @@ async function openCollageModal(rp, label) {
   draw();
 }
 
+async function openReportCardModal(rep) {
+  const r = rep.range;
+  const ov = rep.overview;
+  const c = ov.current;
+  const hl = rep.highlights || {};
+  const ins = rep.insights || {};
+  const disc = rep.discoveries || {};
+  const user = VIEW_USER || ME?.username || 'musicdiary';
+  const kindLabel = r.period === 'year' ? 'YEARLY REPORT' : r.period === 'month' ? 'MONTHLY REPORT' : 'WEEKLY REPORT';
+
+  const { el } = openModal(`Summary card · ${r.label}`, html`
+    <div class="row wrap" style="gap:12px">
+      <div class="seg" id="rc-theme">
+        <button data-th="dark" class="on">Dark</button>
+        <button data-th="light">Light</button>
+      </div>
+      <span class="spacer"></span>
+      <button class="primary small" id="rc-dl" disabled>Download PNG</button>
+    </div>
+    <div class="rep-card-wrap"><canvas id="rc-canvas" width="1200" height="675"></canvas><div class="faint small" id="rc-status" style="margin-top:8px">Rendering…</div></div>`, { wide: true });
+
+  const canvas = $('#rc-canvas', el);
+  const ctx = canvas.getContext('2d');
+  const dlBtn = $('#rc-dl', el);
+  const status = $('#rc-status', el);
+  let theme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+  $$('#rc-theme button', el).forEach((b) => b.classList.toggle('on', b.dataset.th === theme));
+
+  const topAlbums = (rep.albums || []).slice(0, 4);
+  const albumImgs = await Promise.all(topAlbums.map((a) => loadImg(img.album(a.id))));
+
+  const trunc = (text, maxW) => {
+    if (ctx.measureText(text).width <= maxW) return text;
+    let s = String(text);
+    while (s.length > 1 && ctx.measureText(s + '…').width > maxW) s = s.slice(0, -1);
+    return s + '…';
+  };
+  const roundRect = (x, y, w, h, rad) => {
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, rad);
+  };
+
+  const draw = () => {
+    const W = 1200, H = 675;
+    const isLight = theme === 'light';
+    const bg = isLight ? '#f6f3ee' : '#0f1014';
+    const surf = isLight ? '#ffffff' : '#191b21';
+    const surf2 = isLight ? '#efebe4' : '#20232a';
+    const line = isLight ? 'rgba(30,20,10,0.1)' : 'rgba(255,255,255,0.08)';
+    const text = isLight ? '#1d1b18' : '#eceae6';
+    const text2 = isLight ? '#5f5b55' : '#a9a8a4';
+    const text3 = isLight ? '#8f8a82' : '#74746f';
+    const accent = isLight ? '#e5532f' : '#ff6f4e';
+
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle accent glow top-left
+    const grad = ctx.createRadialGradient(140, 80, 20, 140, 80, 560);
+    grad.addColorStop(0, isLight ? 'rgba(229,83,47,0.12)' : 'rgba(255,111,78,0.16)');
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    // Header
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = accent;
+    ctx.font = '700 15px Inter, system-ui, sans-serif';
+    ctx.fillText(kindLabel, 54, 68);
+
+    ctx.fillStyle = text3;
+    ctx.font = '600 16px Inter, system-ui, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText(`@${user} · musicdiary`, W - 54, 68);
+    ctx.textAlign = 'left';
+
+    ctx.fillStyle = text;
+    ctx.font = '700 42px Inter, system-ui, sans-serif';
+    ctx.fillText(trunc(r.label, 760), 54, 118);
+
+    // 4 stat tiles
+    const stats = [
+      { k: 'SCROBBLES', v: fmt(c.listens), acc: true },
+      { k: 'LISTENING TIME', v: fmtDurText(c.seconds) },
+      { k: 'ARTISTS', v: fmt(c.artists) },
+      { k: 'DISCOVERY', v: pct(disc.discovery_rate || 0, 0) },
+    ];
+    const sw = 152, sg = 14;
+    stats.forEach((st, i) => {
+      const x = 54 + i * (sw + sg), y = 148;
+      roundRect(x, y, sw, 88, 10);
+      ctx.fillStyle = surf;
+      ctx.fill();
+      ctx.strokeStyle = line;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = text3;
+      ctx.font = '700 11px Inter, system-ui, sans-serif';
+      ctx.fillText(st.k, x + 16, y + 30);
+      ctx.fillStyle = st.acc ? accent : text;
+      ctx.font = '700 28px Inter, system-ui, sans-serif';
+      ctx.fillText(trunc(st.v, sw - 32), x + 16, y + 68);
+    });
+
+    // Top 5 artists list (left)
+    roundRect(54, 258, 650, 326, 12);
+    ctx.fillStyle = surf;
+    ctx.fill();
+    ctx.strokeStyle = line;
+    ctx.stroke();
+
+    ctx.fillStyle = text3;
+    ctx.font = '700 12px Inter, system-ui, sans-serif';
+    ctx.fillText('TOP ARTISTS', 78, 290);
+
+    const topA = (rep.artists || []).slice(0, 5);
+    const maxA = topA[0]?.plays || 1;
+    topA.forEach((a, i) => {
+      const ry = 314 + i * 52;
+      ctx.fillStyle = text3;
+      ctx.font = '700 15px Inter, system-ui, sans-serif';
+      ctx.fillText(`#${i + 1}`, 78, ry + 18);
+
+      ctx.fillStyle = text;
+      ctx.font = '600 18px Inter, system-ui, sans-serif';
+      ctx.fillText(trunc(a.name, 420), 116, ry + 18);
+
+      ctx.fillStyle = text2;
+      ctx.font = '600 15px Inter, system-ui, sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText(plural(a.plays, 'play'), 678, ry + 18);
+      ctx.textAlign = 'left';
+
+      roundRect(116, ry + 28, 562, 6, 3);
+      ctx.fillStyle = surf2;
+      ctx.fill();
+      roundRect(116, ry + 28, Math.max(10, Math.round(562 * a.plays / maxA)), 6, 3);
+      ctx.fillStyle = accent;
+      ctx.fill();
+    });
+
+    // 2x2 Album Mosaic (right)
+    const mx = 736, my = 148, tileSz = 200, mg = 10;
+    for (let i = 0; i < 4; i++) {
+      const cx = mx + (i % 2) * (tileSz + mg);
+      const cy = my + Math.floor(i / 2) * (tileSz + mg);
+      ctx.save();
+      roundRect(cx, cy, tileSz, tileSz, 10);
+      ctx.clip();
+      const im = albumImgs[i];
+      if (im && im.naturalWidth > 0) {
+        const s = Math.min(im.naturalWidth, im.naturalHeight);
+        ctx.drawImage(im, (im.naturalWidth - s) / 2, (im.naturalHeight - s) / 2, s, s, cx, cy, tileSz, tileSz);
+      } else {
+        ctx.fillStyle = surf2;
+        ctx.fillRect(cx, cy, tileSz, tileSz);
+      }
+      if (topAlbums[i]) {
+        const sg2 = ctx.createLinearGradient(0, cy + tileSz - 74, 0, cy + tileSz);
+        sg2.addColorStop(0, 'rgba(0,0,0,0)');
+        sg2.addColorStop(1, 'rgba(0,0,0,0.82)');
+        ctx.fillStyle = sg2;
+        ctx.fillRect(cx, cy + tileSz - 74, tileSz, 74);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '600 13px Inter, system-ui, sans-serif';
+        ctx.fillText(trunc(topAlbums[i].name, tileSz - 20), cx + 10, cy + tileSz - 24);
+        ctx.fillStyle = 'rgba(255,255,255,0.78)';
+        ctx.font = '500 11.5px Inter, system-ui, sans-serif';
+        ctx.fillText(trunc(topAlbums[i].artist, tileSz - 20), cx + 10, cy + tileSz - 9);
+      }
+      ctx.restore();
+    }
+
+    // Footer facts
+    const pills = [];
+    if (ins.genres?.[0]) pills.push(`Top genre: ${ins.genres[0].name}`);
+    if (hl.day_part) pills.push(`${hl.day_part} (${pct(hl.day_part_share || 0)})`);
+    if (hl.explorer_style) pills.push(hl.explorer_style);
+    if (ov.longest_streak) pills.push(`Longest streak: ${plural(ov.longest_streak, 'day')}`);
+    ctx.fillStyle = text2;
+    ctx.font = '500 15px Inter, system-ui, sans-serif';
+    ctx.fillText(trunc(pills.join('   ·   '), W - 108), 54, 628);
+
+    status.textContent = '1200×675 PNG ready';
+    dlBtn.disabled = false;
+  };
+
+  $$('#rc-theme button', el).forEach((b) => b.addEventListener('click', () => {
+    theme = b.dataset.th;
+    $$('#rc-theme button', el).forEach((x) => x.classList.toggle('on', x === b));
+    draw();
+  }));
+  dlBtn.addEventListener('click', () => {
+    const a = document.createElement('a');
+    a.download = `musicdiary-report-${r.period}-${r.anchor}.png`;
+    a.href = canvas.toDataURL('image/png');
+    a.click();
+  });
+  draw();
+}
+
 function openLogListenModal() {
   const now = new Date();
   const localISO = `${isoDate(now)}T${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
@@ -1098,7 +1299,7 @@ async function pageArtist(view, q, id) {
   const isPeriod = r.period !== 'all';
   const totalPlays = isPeriod ? (d.stats?.plays ?? 0) : a.plays;
   const years = info.begin ? `${info.begin.slice(0, 4)}${info.end ? '–' + info.end.slice(0, 4) : '–present'}` : '';
-  const genres = [...new Set([...(info.genres || []), ...(info.tags || [])])].slice(0, 8);
+  const genres = [...new Set(info.genres || [])].slice(0, 8);
   const links = Object.entries(info.links || {}).map(([k, u]) => [k, safeURL(u)]).filter(([, u]) => u);
   if (safeURL(info.deezer_url)) links.push(['deezer', safeURL(info.deezer_url)]);
   const bioURL = safeURL(info.bio_url);
@@ -1196,7 +1397,7 @@ async function pageAlbum(view, q, id) {
   if (!pq.get('period')) pq.set('period', r.period);
   const isPeriod = r.period !== 'all';
   const totalPlays = isPeriod ? (d.stats?.plays ?? 0) : a.plays;
-  const genres = [...new Set([...(info.genres || []), ...(info.tags || [])])].slice(0, 8);
+  const genres = [...new Set(info.genres || [])].slice(0, 8);
   const maxT = d.tracks[0]?.plays || 1;
   view.innerHTML = html`
     <div class="ent-hero album"><div class="bg blur" style="background-image:url('${img.album(a.id)}')"></div>
@@ -1367,7 +1568,9 @@ async function pageTag(view, q, rawTag) {
   const r = d.range;
   const pq = new URLSearchParams(q);
   if (!pq.get('period')) pq.set('period', r.period);
-  const maxA = d.artists[0]?.plays || 1;
+  const artists = d.artists || [];
+  const albums = d.albums || [];
+  const maxA = artists[0]?.plays || 1;
   view.innerHTML = html`
     <div class="page-head">
       <div>
@@ -1383,18 +1586,555 @@ async function pageTag(view, q, rawTag) {
       ${statCard('Artists', fmt(d.artists_total), d.artists_total, undefined)}
       ${statCard('Albums', fmt(d.albums_total), d.albums_total, undefined)}
     </div>
-    ${d.artists.length || d.albums.length ? html`
+    ${artists.length || albums.length ? html`
     <div class="grid-2 section">
       <section>
         <div class="section-head"><h2>Top artists</h2><span class="faint small">${plural(d.artists_total, 'artist')}</span></div>
-        ${d.artists.length ? html`<div class="rlist">${d.artists.map((it) => topRow('artists', it, maxA, { showMove: false }))}</div>` : empty('No artists')}
+        ${artists.length ? html`<div class="rlist">${artists.map((it) => topRow('artists', it, maxA, { showMove: false }))}</div>` : empty('No artists')}
       </section>
       <section>
         <div class="section-head"><h2>Top albums</h2><span class="faint small">${plural(d.albums_total, 'album')}</span></div>
-        ${d.albums.length ? html`<div class="tiles" style="grid-template-columns:repeat(auto-fill,minmax(135px,1fr))">${d.albums.map((al) => tile('album', al, { sub: html`${al.artist} · ${plural(al.plays, 'play')}` }))}</div>` : empty('No albums')}
+        ${albums.length ? html`<div class="tiles" style="grid-template-columns:repeat(auto-fill,minmax(135px,1fr))">${albums.map((al) => tile('album', al, { sub: html`${al.artist} · ${plural(al.plays, 'play')}` }))}</div>` : empty('No albums')}
       </section>
     </div>` : html`<div class="card section">${empty('No listens with this tag in this period')}</div>`}`.s;
   bindPeriod(view, pq, { persist: false });
+}
+
+async function pageReports(view, q, pathPeriod) {
+  let period = pathPeriod || q.get('period') || 'week';
+  if (!['week', 'month', 'year'].includes(period)) period = 'week';
+  const date = q.get('date') || '';
+  const rp = new URLSearchParams({ period });
+  if (date) rp.set('date', date);
+
+  const rep = await dapi('/api/stats/report?' + rp);
+  const r = rep.range;
+  const ov = rep.overview;
+  const c = ov.current, p = ov.previous || {};
+  const hasPrev = !!ov.previous;
+  const hl = rep.highlights || {};
+  const disc = rep.discoveries || {};
+  const ins = rep.insights || {};
+  const artists = rep.artists || [];
+  const albums = rep.albums || [];
+  const tracks = rep.tracks || [];
+  const noData = c.listens === 0;
+  const kindTitle = period === 'year' ? 'Yearly report' : period === 'month' ? 'Monthly report' : 'Weekly report';
+  const prevLabel = period === 'year' ? 'Last year' : period === 'month' ? 'Last month' : 'Last week';
+
+  const heroImg = artists[0] ? img.artist(artists[0].id) : (albums[0] ? img.album(albums[0].id) : '');
+  const maxA = artists[0]?.plays || 1;
+  const maxT = tracks[0]?.plays || 1;
+  const maxG = ins.genres?.[0]?.plays || 1;
+  const repHref = (per, dt) => uHref(`/reports/${per}`) + (dt ? `?date=${encodeURIComponent(dt)}` : '');
+
+  // Compute anchor for "Last week/month/year" quick jump
+  const now = new Date();
+  let lastDoneDate = '';
+  if (period === 'week') {
+    const d = new Date(now);
+    d.setDate(d.getDate() - 7);
+    lastDoneDate = isoDate(d);
+  } else if (period === 'month') {
+    const d = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    lastDoneDate = isoDate(d);
+  } else {
+    lastDoneDate = `${now.getFullYear() - 1}-01-01`;
+  }
+
+  const chips = [];
+  if (hl.day_part) chips.push(html`<span class="rep-chip"><b>${hl.day_part}</b> ${pct(hl.day_part_share || 0)}</span>`);
+  if (hl.explorer_style) chips.push(html`<span class="rep-chip"><b>${hl.explorer_style}</b> ${pct(disc.discovery_rate || 0)} new</span>`);
+  if (hl.weekend_share > 0) chips.push(html`<span class="rep-chip">Weekend <b>${pct(hl.weekend_share)}</b></span>`);
+  if (hl.top_artist_share > 0 && artists[0]) chips.push(html`<span class="rep-chip">#1 share <b>${pct(hl.top_artist_share)}</b></span>`);
+  if (ov.longest_streak > 0) chips.push(html`<span class="rep-chip">Streak <b>${plural(ov.longest_streak, 'day')}</b></span>`);
+  if (ins.average_year) chips.push(html`<span class="rep-chip">Avg era <b>${ins.average_year}</b></span>`);
+
+  const fourthHL = hl.repeat_day
+    ? html`<a class="hl-card" href="${uHref(`/track/${hl.repeat_day.track_id}`)}">
+        <img src="${hl.repeat_day.album_id ? img.album(hl.repeat_day.album_id) : img.artist(hl.repeat_day.artist_id)}" alt="">
+        <div style="min-width:0"><div class="k">Biggest repeat</div><div class="n">${hl.repeat_day.title}</div><div class="s">${plural(hl.repeat_day.plays, 'play')} on ${dateFmt.format(new Date(hl.repeat_day.date + 'T12:00'))}</div></div>
+      </a>`
+    : (disc.new_artists?.[0]
+      ? html`<a class="hl-card artist" href="${uHref(`/artist/${disc.new_artists[0].id}`)}">
+          <img src="${img.artist(disc.new_artists[0].id)}" alt="">
+          <div style="min-width:0"><div class="k">Top discovery</div><div class="n">${disc.new_artists[0].name}</div><div class="s"><span class="tag new">new</span> ${plural(disc.new_artists[0].plays, 'play')}</div></div>
+        </a>`
+      : '');
+
+  const pq = new URLSearchParams({ period });
+  if (r.anchor) pq.set('date', r.anchor);
+  const qs = '?' + pq.toString();
+
+  view.innerHTML = html`
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">Reports</h1>
+        <div class="page-sub">Weekly, monthly &amp; yearly listening recaps</div>
+      </div>
+      <div class="period">
+        <div class="seg">
+          ${['week', 'month', 'year'].map((k) => html`<button class="${k === period ? 'on' : ''}" data-rep-period="${k}">${k[0].toUpperCase() + k.slice(1)}</button>`)}
+        </div>
+        <div class="period-nav">
+          <a class="icon-btn" href="${repHref(period, r.prev)}" title="Previous ${period}">${raw(icons.left)}</a>
+          <span class="period-label" style="display:inline-flex;align-items:center">${r.label}</span>
+          ${r.next ? html`<a class="icon-btn" href="${repHref(period, r.next)}" title="Next ${period}">${raw(icons.right)}</a>` : html`<button class="icon-btn" disabled>${raw(icons.right)}</button>`}
+        </div>
+        ${!date ? html`<a class="btn small" href="${repHref(period, lastDoneDate)}">${prevLabel}</a>` : html`<a class="btn small" href="${repHref(period, '')}">Current</a>`}
+      </div>
+    </div>
+
+    <div class="rep-hero">
+      ${heroImg ? html`<div class="bg" style="background-image:url('${heroImg}')"></div>` : ''}
+      <div class="in">
+        <div class="row wrap" style="align-items:flex-start">
+          <div>
+            <div class="kicker">${kindTitle}</div>
+            <h1>${r.label}</h1>
+          </div>
+          <span class="spacer"></span>
+          ${!noData ? html`<div class="row wrap">
+            <button class="btn small" id="rep-collage">Collage</button>
+            <button class="primary small" id="rep-card">Download card</button>
+          </div>` : ''}
+        </div>
+        ${chips.length ? html`<div class="rep-chips">${chips}</div>` : ''}
+      </div>
+    </div>
+
+    <div class="stats">
+      ${statCard('Scrobbles', fmt(c.listens), c.listens, hasPrev ? p.listens : undefined, 'accent', hasPrev ? fmt(p.listens) : undefined)}
+      ${statCard('Listening time', fmtDur(c.seconds), c.seconds, hasPrev ? p.seconds : undefined, '', hasPrev ? fmtDurText(p.seconds) : undefined)}
+      ${statCard('Artists', fmt(c.artists), c.artists, hasPrev ? p.artists : undefined, '', hasPrev ? fmt(p.artists) : undefined)}
+      ${statCard('Albums', fmt(c.albums), c.albums, hasPrev ? p.albums : undefined, '', hasPrev ? fmt(p.albums) : undefined)}
+      ${statCard('New artists', fmt(c.new_artists), c.new_artists, hasPrev ? p.new_artists : undefined, 'new', hasPrev ? fmt(p.new_artists) : undefined)}
+      ${statCard('Active days', fmt(c.active_days), c.active_days, hasPrev ? p.active_days : undefined, '', hasPrev ? fmt(p.active_days) : undefined)}
+    </div>
+
+    ${noData ? html`<div class="card section">${empty('No listens in this period', 'Try stepping to an earlier week, month, or year.')}</div>` : html`
+      <section class="section">
+        <div class="hl-grid">
+          ${artists[0] ? html`<a class="hl-card artist" href="${uHref(`/artist/${artists[0].id}`)}">
+            <img src="${img.artist(artists[0].id)}" alt="">
+            <div style="min-width:0"><div class="k">#1 Artist</div><div class="n">${artists[0].name}</div><div class="s">${plural(artists[0].plays, 'play')} · ${fmtDurText(artists[0].seconds)}</div></div>
+          </a>` : ''}
+          ${albums[0] ? html`<a class="hl-card" href="${uHref(`/album/${albums[0].id}`)}">
+            <img src="${img.album(albums[0].id)}" alt="">
+            <div style="min-width:0"><div class="k">#1 Album</div><div class="n">${albums[0].name}</div><div class="s">${albums[0].artist} · ${plural(albums[0].plays, 'play')}</div></div>
+          </a>` : ''}
+          ${tracks[0] ? html`<a class="hl-card" href="${uHref(`/track/${tracks[0].id}`)}">
+            <img src="${tracks[0].album_id ? img.album(tracks[0].album_id) : img.artist(tracks[0].artist_id)}" alt="">
+            <div style="min-width:0"><div class="k">#1 Track</div><div class="n">${tracks[0].name}</div><div class="s">${tracks[0].artist} · ${plural(tracks[0].plays, 'play')}</div></div>
+          </a>` : ''}
+          ${fourthHL}
+        </div>
+      </section>
+
+      <div class="grid-2 section">
+        <section class="card">
+          <div class="section-head"><h2>Activity</h2><span class="faint small">${ov.per_day.toFixed(1)} per day avg</span></div>
+          ${barChart(rep.timeline.buckets, { unit: rep.timeline.unit, h: 175, link: (b) => b.from ? listensHref({ from: b.from, to: b.to }) : '' })}
+        </section>
+        <section class="card">
+          <div class="section-head"><h2>Listening rhythm</h2><span class="faint small">${ov.top_weekday}s · ${String(ov.top_hour).padStart(2, '0')}:00 peak</span></div>
+          ${heatmap(rep.clock)}
+          <div class="facts" style="margin-top:12px">
+            <div class="fact"><div class="k">Busiest day</div><div class="v">${ov.busiest_day ? html`${dateFmt.format(new Date(ov.busiest_day.date + 'T12:00'))} <span class="faint small">${plural(ov.busiest_day.listens, 'play')}</span>` : '—'}</div></div>
+            <div class="fact"><div class="k">Top 10 share</div><div class="v">${pct(hl.top10_share || 0)}</div></div>
+          </div>
+        </section>
+      </div>
+
+      ${period === 'year' && hl.monthly_top?.length ? html`
+      <section class="section">
+        <div class="section-head"><h2>Artist of the month</h2><span class="faint small">Click a month for its full report</span></div>
+        <div class="month-grid">${hl.monthly_top.map((m) => m.artist_id
+          ? html`<a class="mcard" href="${repHref('month', m.month + '-01')}">
+              <img src="${img.artist(m.artist_id)}" loading="lazy" alt="">
+              <div style="min-width:0"><div class="m">${m.label}</div><div class="n">${m.artist}</div><div class="s">${plural(m.artist_plays, 'play')} · ${fmt(m.plays)} total</div></div>
+            </a>`
+          : html`<div class="mcard"><div style="min-width:0"><div class="m">${m.label}</div><div class="s">No listens</div></div></div>`)}</div>
+      </section>` : ''}
+
+      <div class="grid-2 section">
+        <section>
+          <div class="section-head"><h2>Top artists</h2><a class="more" href="${uHref('/charts/artists')}${qs}">Full chart</a></div>
+          <div class="rlist">${artists.map((it) => topRow('artists', it, maxA, { showMove: hasPrev }))}</div>
+        </section>
+        <section>
+          <div class="section-head"><h2>Top tracks</h2><a class="more" href="${uHref('/charts/tracks')}${qs}">Full chart</a></div>
+          <div class="rlist">${tracks.map((it) => topRow('tracks', it, maxT, { showMove: hasPrev }))}</div>
+        </section>
+      </div>
+
+      ${albums.length ? html`
+      <section class="section">
+        <div class="section-head"><h2>Top albums</h2><a class="more" href="${uHref('/charts/albums')}${qs}">Full chart</a></div>
+        <div class="tiles">${albums.slice(0, 12).map((it) => tile('album', it, { rank: it.rank, sub: html`${it.artist} · ${plural(it.plays, 'play')}` }))}</div>
+      </section>` : ''}
+
+      <div class="grid-2 section">
+        <section class="card">
+          <div class="section-head"><h2>Genres &amp; eras</h2><a class="more" href="${uHref('/explore')}${qs}">Explore</a></div>
+          ${ins.genres?.length ? html`<div>${ins.genres.slice(0, 8).map((g) => html`
+            <a class="bar-row" href="${uHref(`/tag/${encodeURIComponent(g.name)}`)}${qs}">
+              <div class="top-line"><span class="name">${g.name}</span><span class="meta">${plural(g.plays, 'play')}</span></div>
+              <div class="bar"><i style="width:${(100 * g.plays / maxG).toFixed(1)}%"></i></div>
+            </a>`)}</div>` : empty('No genre data yet')}
+          ${ins.average_year ? html`<div class="facts" style="margin-top:14px">
+            <div class="fact"><div class="k">Average release year</div><div class="v">${ins.average_year}</div></div>
+            ${ins.oldest_album ? html`<div class="fact"><div class="k">Oldest album</div><div class="v" style="font-size:13.5px"><a href="${uHref(`/album/${ins.oldest_album.id}`)}">${ins.oldest_album.title}</a> <span class="faint small">${ins.oldest_album.year}</span></div></div>` : ''}
+            ${ins.newest_album ? html`<div class="fact"><div class="k">Newest album</div><div class="v" style="font-size:13.5px"><a href="${uHref(`/album/${ins.newest_album.id}`)}">${ins.newest_album.title}</a> <span class="faint small">${ins.newest_album.year}</span></div></div>` : ''}
+          </div>` : ''}
+        </section>
+        <section class="card">
+          <div class="section-head"><h2>Discoveries &amp; comebacks</h2><a class="more" href="${uHref('/discoveries')}${qs}">More</a></div>
+          <div class="share" style="margin-bottom:14px">
+            <div class="row"><span class="big">${pct(disc.discovery_rate || 0, 1)}</span><span class="muted small">of listens to newly discovered artists (${plural(disc.count_artists || 0, 'new artist')})</span></div>
+            <div class="progress"><i style="width:${Math.min(100, (disc.discovery_rate || 0) * 100).toFixed(1)}%"></i></div>
+          </div>
+          ${disc.new_artists?.length ? html`<div class="faint small" style="margin-bottom:8px;font-weight:600">Top new artists</div>
+            <div class="collab-strip" style="margin-bottom:14px">${disc.new_artists.slice(0, 6).map((a) => html`
+              <a class="collab-chip" href="${uHref(`/artist/${a.id}`)}"><img src="${img.artist(a.id)}" loading="lazy" alt=""><div><div class="n">${a.name}</div><div class="s">${plural(a.plays, 'play')}</div></div></a>`)}</div>` : ''}
+          ${disc.comebacks?.length ? html`<div class="faint small" style="margin-bottom:8px;font-weight:600">Biggest comebacks</div>
+            <div class="collab-strip">${disc.comebacks.slice(0, 4).map((a) => html`
+              <a class="collab-chip" href="${uHref(`/artist/${a.id}`)}"><img src="${img.artist(a.id)}" loading="lazy" alt=""><div><div class="n">${a.name}</div><div class="s">back after ${plural(a.gap_days, 'day')}</div></div></a>`)}</div>` : ''}
+        </section>
+      </div>
+
+      ${hl.milestones?.length ? html`
+      <section class="section">
+        <div class="section-head"><h2>Milestones reached</h2><span class="faint small">${plural(hl.milestones.length, 'milestone')}</span></div>
+        <div class="milestones">${hl.milestones.map((m) => html`
+          <div class="mrow">
+            <div class="num">#${fmt(m.number)}</div>
+            <a href="${uHref(m.listen.album_id ? `/album/${m.listen.album_id}` : `/track/${m.listen.track_id}`)}"><img src="${img.listen(m.listen)}" loading="lazy" alt=""></a>
+            <div style="min-width:0"><div class="t"><a href="${uHref(`/track/${m.listen.track_id}`)}">${m.listen.track}</a></div><div class="a">${artistLinks(m.listen)}${m.listen.album ? html` · <a href="${uHref(`/album/${m.listen.album_id}`)}">${m.listen.album}</a>` : ''}</div></div>
+            <div class="dt">${fmtDate(m.listen.listened_at)}</div>
+          </div>`)}</div>
+      </section>` : ''}
+    `}`.s;
+
+  $$('[data-rep-period]', view).forEach((b) => b.addEventListener('click', () => {
+    navigate(repHref(b.dataset.repPeriod, ''));
+  }));
+  const colBtn = $('#rep-collage', view);
+  colBtn && colBtn.addEventListener('click', () => openCollageModal(pq.toString(), r.label));
+  const cardBtn = $('#rep-card', view);
+  cardBtn && cardBtn.addEventListener('click', () => openReportCardModal(rep));
+}
+
+async function pageBadges(view, q) {
+  const user = VIEW_USER || ME?.username;
+  const isPublic = VIEW_USER ? !!ME?.viewing?.public : !!ME?.public;
+  const origin = location.origin;
+
+  if (!user || !isPublic) {
+    view.innerHTML = html`
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">Badges &amp; signatures</h1>
+          <div class="page-sub">Live SVG and PNG widgets for forum signatures, GitHub READMEs, and websites</div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Public profile required</h3>
+        <p class="muted" style="margin:8px 0 16px">Embeddable badges and album collages are only served for public profiles so private diaries never leak data.</p>
+        ${canEdit() ? html`<div class="row wrap"><button class="primary" id="make-pub">Make my profile public</button><a class="btn" href="/settings">Open Settings</a></div>` : ''}
+      </div>`.s;
+    const mp = $('#make-pub', view);
+    mp && mp.addEventListener('click', async () => {
+      mp.disabled = true;
+      try {
+        await api('/api/settings', { method: 'PUT', body: { public: '1' } });
+        await refreshMe();
+        toast('Profile is now public');
+        render();
+      } catch (err) {
+        toast(err.message, true);
+        mp.disabled = false;
+      }
+    });
+    return;
+  }
+
+  const state = {
+    kind: q.get('kind') || 'now-playing',
+    ext: q.get('ext') || 'svg',
+    theme: q.get('theme') || 'dark',
+    accent: q.get('accent') || '',
+    border: q.get('border') !== '0',
+    width: q.get('width') || '440',
+    limit: q.get('limit') || '5',
+    type: q.get('type') || 'artists',
+    period: q.get('period') || '7d',
+    mode: q.get('mode') || 'now',
+    grid: q.get('grid') || '3x3',
+    titles: q.get('titles') !== '0',
+    plays: q.get('plays') === '1',
+    checker: false,
+  };
+  if (!['now-playing', 'recent', 'top', 'stats', 'pill', 'collage'].includes(state.kind)) state.kind = 'now-playing';
+
+  const kinds = [
+    ['now-playing', 'Now playing'],
+    ['recent', 'Recent tracks'],
+    ['top', 'Top charts'],
+    ['stats', 'Stats card'],
+    ['pill', 'Micro pill'],
+    ['collage', 'Album collage'],
+  ];
+  const presets = [
+    ['', '#ff6f4e', 'Default'],
+    ['4fd1b2', '#4fd1b2', 'Mint'],
+    ['6b9eff', '#6b9eff', 'Blue'],
+    ['c084fc', '#c084fc', 'Violet'],
+    ['f59e0b', '#f59e0b', 'Amber'],
+    ['ff4f7b', '#ff4f7b', 'Rose'],
+  ];
+  const periods = [
+    ['7d', 'Last 7 days'],
+    ['30d', 'Last 30 days'],
+    ['90d', 'Last 90 days'],
+    ['365d', 'Last 365 days'],
+    ['week', 'This week'],
+    ['month', 'This month'],
+    ['year', 'This year'],
+    ['all', 'All time'],
+  ];
+
+  const profileURL = `${origin}/u/${encodeURIComponent(user)}`;
+  const buildPath = (st = state) => {
+    const ext = st.ext === 'jpg' && st.kind !== 'collage' ? 'png' : st.ext;
+    const p = new URLSearchParams();
+    if (st.kind !== 'collage') {
+      if (st.theme && st.theme !== 'dark') p.set('theme', st.theme);
+      if (st.accent && /^[0-9a-fA-F]{6}$/.test(st.accent)) p.set('accent', st.accent.toLowerCase());
+      if (!st.border && st.kind !== 'pill') p.set('border', '0');
+      if (st.kind !== 'pill' && st.width && st.width !== '440') p.set('width', st.width);
+    }
+    if (st.kind === 'recent' && st.limit !== '5') p.set('limit', st.limit);
+    if (st.kind === 'top') {
+      if (st.type !== 'artists') p.set('type', st.type);
+      if (st.period !== '7d') p.set('period', st.period);
+      if (st.limit !== '5') p.set('limit', st.limit);
+    }
+    if (st.kind === 'stats' && st.period !== 'all') p.set('period', st.period);
+    if (st.kind === 'pill') {
+      if (st.mode !== 'now') p.set('mode', st.mode);
+      if (st.mode !== 'now') {
+        const defP = st.mode === 'scrobbles' ? 'all' : '7d';
+        if (st.period !== defP) p.set('period', st.period);
+      }
+    }
+    if (st.kind === 'collage') {
+      if (st.grid !== '3x3') p.set('grid', st.grid);
+      if (st.period !== '7d') p.set('period', st.period);
+      if (!st.titles) p.set('titles', '0');
+      if (st.plays) p.set('plays', '1');
+    }
+    const qs = p.toString();
+    return `/u/${encodeURIComponent(user)}/badge/${st.kind}.${ext}${qs ? '?' + qs : ''}`;
+  };
+
+  const renderBuilder = () => {
+    if (state.ext === 'jpg' && state.kind !== 'collage') state.ext = 'png';
+    const relURL = buildPath();
+    const fullURL = origin + relURL;
+    const alt = `${user}'s musicdiary`;
+    const md = `[![${alt}](${fullURL})](${profileURL})`;
+    const bb = `[url=${profileURL}][img]${fullURL}[/img][/url]`;
+    const htmlCode = `<a href="${profileURL}"><img src="${fullURL}" alt="${alt}"></a>`;
+    const isCollage = state.kind === 'collage';
+    const isPill = state.kind === 'pill';
+
+    view.innerHTML = html`
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">Badges &amp; signatures</h1>
+          <div class="page-sub">Live embeddable images for <b>@${user}</b> · SVG for GitHub &amp; web, PNG/JPEG for forums &amp; BBCode</div>
+        </div>
+        <a class="btn small" href="${uHref('/reports')}">Listening reports</a>
+      </div>
+
+      <div class="tabs" id="b-kinds">
+        ${kinds.map(([k, label]) => html`<a href="#" data-kind="${k}" class="${k === state.kind ? 'on' : ''}">${label}</a>`)}
+      </div>
+
+      <div class="badge-layout">
+        <div class="card badge-controls">
+          <div>
+            <div class="faint small" style="margin-bottom:6px;font-weight:600">Format</div>
+            <div class="seg" id="b-ext">
+              <button data-ext="svg" class="${state.ext === 'svg' ? 'on' : ''}">SVG</button>
+              <button data-ext="png" class="${state.ext === 'png' ? 'on' : ''}">PNG</button>
+              ${isCollage ? html`<button data-ext="jpg" class="${state.ext === 'jpg' ? 'on' : ''}">JPEG</button>` : ''}
+            </div>
+          </div>
+
+          ${!isCollage ? html`
+          <div>
+            <div class="faint small" style="margin-bottom:6px;font-weight:600">Theme</div>
+            <div class="seg" id="b-theme">
+              <button data-theme="dark" class="${state.theme === 'dark' ? 'on' : ''}">Dark</button>
+              <button data-theme="light" class="${state.theme === 'light' ? 'on' : ''}">Light</button>
+              <button data-theme="transparent" class="${state.theme === 'transparent' ? 'on' : ''}">Transparent</button>
+            </div>
+          </div>
+          <div>
+            <div class="faint small" style="margin-bottom:6px;font-weight:600">Accent</div>
+            <div class="swatches">
+              ${presets.map(([hex, css, name]) => html`<button type="button" class="swatch ${state.accent.toLowerCase() === hex ? 'on' : ''}" data-acc="${hex}" style="background:${css}" title="${name}"></button>`)}
+              <input type="text" id="b-acc-hex" value="${state.accent}" placeholder="hex" maxlength="6" style="width:76px;padding:4px 8px;font:12px var(--mono)">
+            </div>
+          </div>` : ''}
+
+          ${state.kind === 'top' ? html`
+          <label class="field">Chart
+            <select id="b-type">
+              ${[['artists', 'Top artists'], ['albums', 'Top albums'], ['tracks', 'Top tracks']].map(([v, l]) => html`<option value="${v}" ${state.type === v ? raw('selected') : ''}>${l}</option>`)}
+            </select>
+          </label>` : ''}
+
+          ${isPill ? html`
+          <label class="field">Content
+            <select id="b-mode">
+              ${[['now', 'Now playing / Last played'], ['scrobbles', 'Scrobble count'], ['top-artist', 'Top artist'], ['top-album', 'Top album']].map(([v, l]) => html`<option value="${v}" ${state.mode === v ? raw('selected') : ''}>${l}</option>`)}
+            </select>
+          </label>` : ''}
+
+          ${(state.kind === 'top' || state.kind === 'stats' || isCollage || (isPill && state.mode !== 'now')) ? html`
+          <label class="field">Period
+            <select id="b-period">
+              ${periods.map(([v, l]) => html`<option value="${v}" ${state.period === v ? raw('selected') : ''}>${l}</option>`)}
+            </select>
+          </label>` : ''}
+
+          ${(state.kind === 'recent' || state.kind === 'top') ? html`
+          <label class="field">Rows
+            <select id="b-limit">
+              ${['3', '5', '8', '10'].map((n) => html`<option value="${n}" ${state.limit === n ? raw('selected') : ''}>${n} items</option>`)}
+            </select>
+          </label>` : ''}
+
+          ${isCollage ? html`
+          <label class="field">Grid
+            <select id="b-grid">
+              ${[['3x3', '3×3 square (9 albums)'], ['4x4', '4×4 square (16 albums)'], ['5x5', '5×5 square (25 albums)'], ['5x1', '5×1 signature banner'], ['4x2', '4×2 wide banner']].map(([v, l]) => html`<option value="${v}" ${state.grid === v ? raw('selected') : ''}>${l}</option>`)}
+            </select>
+          </label>
+          <label class="check"><input type="checkbox" id="b-titles" ${state.titles ? raw('checked') : ''}> Show titles &amp; artists</label>
+          <label class="check"><input type="checkbox" id="b-plays" ${state.plays ? raw('checked') : ''}> Show play counts</label>` : ''}
+
+          ${(!isCollage && !isPill) ? html`
+          <label class="field">Width
+            <select id="b-width">
+              ${[['360', 'Compact (360px)'], ['440', 'Standard (440px)'], ['540', 'Wide (540px)']].map(([v, l]) => html`<option value="${v}" ${state.width === v ? raw('selected') : ''}>${l}</option>`)}
+            </select>
+          </label>
+          <label class="check"><input type="checkbox" id="b-border" ${state.border ? raw('checked') : ''}> Show border</label>` : ''}
+        </div>
+
+        <div>
+          <div class="badge-stage ${state.checker || state.theme === 'transparent' ? 'checker' : ''}" id="b-stage">
+            <img src="${relURL}" alt="${alt}" id="b-preview">
+            <div class="row wrap">
+              <a class="btn small" href="${relURL}" target="_blank" rel="noopener">Open image ↗</a>
+              <a class="btn small" href="${relURL}" download="musicdiary-${state.kind}.${state.ext}">Download</a>
+              <label class="check small"><input type="checkbox" id="b-checker" ${state.checker || state.theme === 'transparent' ? raw('checked') : ''}> Checkerboard</label>
+            </div>
+          </div>
+
+          <div class="card" style="margin-top:16px">
+            <h3>Embed codes</h3>
+            <div class="snippet-list">
+              ${[
+                ['Markdown (GitHub README)', md],
+                ['BBCode (forum signatures)', bb],
+                ['HTML', htmlCode],
+                ['Direct image URL', fullURL],
+              ].map(([lbl, code]) => html`
+                <div class="snippet">
+                  <span class="faint small">${lbl}</span>
+                  <div class="row"><code>${code}</code><button type="button" class="icon-btn" data-copy="${code}" title="Copy">${raw(icons.copy)}</button></div>
+                </div>`)}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <section class="section">
+        <div class="section-head"><h2>Presets</h2><span class="faint small">Click any preview to customize</span></div>
+        <div class="badge-gallery">
+          ${[
+            ['Now playing card', 'Live track or last scrobble', { kind: 'now-playing', ext: 'svg', theme: 'dark', border: true, width: '440' }],
+            ['Recent tracks', 'Last 5 scrobbles', { kind: 'recent', ext: 'svg', theme: 'dark', border: true, width: '440', limit: '5' }],
+            ['Top artists (7d)', 'Weekly chart bars', { kind: 'top', ext: 'svg', theme: 'dark', border: true, width: '440', type: 'artists', period: '7d', limit: '5' }],
+            ['All-time stats', 'Profile summary card', { kind: 'stats', ext: 'svg', theme: 'dark', border: true, width: '440', period: 'all' }],
+            ['Now playing pill', 'Compact README badge', { kind: 'pill', ext: 'svg', theme: 'dark', mode: 'now' }],
+            ['5×1 signature strip', 'Forum banner collage (PNG)', { kind: 'collage', ext: 'png', grid: '5x1', period: '7d', titles: true, plays: false }],
+          ].map(([t, s, cfg], idx) => html`
+            <button type="button" class="bgal-item" data-preset="${idx}">
+              <div><div class="t">${t}</div><div class="s">${s}</div></div>
+              <img src="${buildPath(cfg)}" loading="lazy" alt="${t}">
+            </button>`)}
+        </div>
+      </section>`.s;
+
+    const presetConfigs = [
+      { kind: 'now-playing', ext: 'svg', theme: 'dark', accent: '', border: true, width: '440' },
+      { kind: 'recent', ext: 'svg', theme: 'dark', accent: '', border: true, width: '440', limit: '5' },
+      { kind: 'top', ext: 'svg', theme: 'dark', accent: '', border: true, width: '440', type: 'artists', period: '7d', limit: '5' },
+      { kind: 'stats', ext: 'svg', theme: 'dark', accent: '', border: true, width: '440', period: 'all' },
+      { kind: 'pill', ext: 'svg', theme: 'dark', accent: '', mode: 'now' },
+      { kind: 'collage', ext: 'png', grid: '5x1', period: '7d', titles: true, plays: false },
+    ];
+
+    $$('#b-kinds a', view).forEach((a) => a.addEventListener('click', (e) => {
+      e.preventDefault();
+      state.kind = a.dataset.kind;
+      if (state.kind === 'stats' && !q.get('period')) state.period = 'all';
+      if (state.kind === 'collage' && state.ext === 'svg') state.ext = 'png';
+      renderBuilder();
+    }));
+    $$('#b-ext button', view).forEach((b) => b.addEventListener('click', () => { state.ext = b.dataset.ext; renderBuilder(); }));
+    $$('#b-theme button', view).forEach((b) => b.addEventListener('click', () => { state.theme = b.dataset.theme; renderBuilder(); }));
+    $$('.swatch', view).forEach((b) => b.addEventListener('click', () => { state.accent = b.dataset.acc; renderBuilder(); }));
+    const accIn = $('#b-acc-hex', view);
+    accIn && accIn.addEventListener('change', () => {
+      const v = accIn.value.replace(/^#/, '').trim();
+      state.accent = /^[0-9a-fA-F]{6}$/.test(v) ? v.toLowerCase() : '';
+      renderBuilder();
+    });
+    const bindSel = (id, key) => { const el = $(id, view); el && el.addEventListener('change', () => { state[key] = el.value; renderBuilder(); }); };
+    bindSel('#b-type', 'type');
+    bindSel('#b-mode', 'mode');
+    bindSel('#b-period', 'period');
+    bindSel('#b-limit', 'limit');
+    bindSel('#b-grid', 'grid');
+    bindSel('#b-width', 'width');
+    const bindChk = (id, key) => { const el = $(id, view); el && el.addEventListener('change', () => { state[key] = el.checked; renderBuilder(); }); };
+    bindChk('#b-titles', 'titles');
+    bindChk('#b-plays', 'plays');
+    bindChk('#b-border', 'border');
+    const chk = $('#b-checker', view);
+    chk && chk.addEventListener('change', () => {
+      state.checker = chk.checked;
+      $('#b-stage', view).classList.toggle('checker', chk.checked);
+    });
+    $$('[data-copy]', view).forEach((b) => b.addEventListener('click', async () => {
+      if (await copyText(b.dataset.copy)) toast('Copied');
+      else toast('Copy failed — select and copy manually', true);
+    }));
+    $$('[data-preset]', view).forEach((b) => b.addEventListener('click', () => {
+      Object.assign(state, presetConfigs[Number(b.dataset.preset)]);
+      renderBuilder();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }));
+  };
+
+  renderBuilder();
 }
 
 async function pageLoved(view) {
@@ -1528,7 +2268,7 @@ async function pageSettings(view) {
         <label class="field">Time zone <span class="hint">for days, weeks and the listening clock</span><input type="text" name="timezone" list="tz" value="${s.timezone || ME.timezone}" placeholder="Europe/Berlin"></label>
         <datalist id="tz">${zones.map((z) => html`<option value="${z}">`)}</datalist>
         <label class="check"><input type="checkbox" name="public" ${s.public === '1' ? raw('checked') : ''}> Public: anyone with your public link can view your diary without logging in</label>
-        ${s.public === '1' ? html`<div class="row wrap"><span class="faint small">Public link:</span><code>${pubURL}</code><button type="button" class="icon-btn" data-copy="${pubURL}" title="Copy">${raw(icons.copy)}</button></div>` : ''}
+        ${s.public === '1' ? html`<div class="row wrap"><span class="faint small">Public link:</span><code>${pubURL}</code><button type="button" class="icon-btn" data-copy="${pubURL}" title="Copy">${raw(icons.copy)}</button><a class="btn small" href="/badges">Badges &amp; signatures</a></div>` : ''}
         <div><button class="primary">Save</button></div>
       </form>
       <form class="card" id="f-pw" style="display:flex;flex-direction:column;gap:14px">
@@ -1815,8 +2555,10 @@ const routes = [
   [/^\/charts(?:\/(artists|albums|tracks))?$/, 'charts', (v, q, m) => pageCharts(v, q, m[1] || 'artists')],
   [/^\/discoveries$/, 'discoveries', (v, q) => pageDiscoveries(v, q)],
   [/^\/explore$/, 'explore', (v, q) => pageExplore(v, q)],
+  [/^\/reports(?:\/(week|month|year))?$/, 'reports', (v, q, m) => pageReports(v, q, m[1])],
   [/^\/tag\/(.+)$/, 'explore', (v, q, m) => pageTag(v, q, m[1])],
   [/^\/loved$/, 'loved', (v) => pageLoved(v)],
+  [/^\/badges$/, 'badges', (v, q) => pageBadges(v, q)],
   [/^\/artist\/(\d+)$/, '', (v, q, m) => pageArtist(v, q, m[1])],
   [/^\/album\/(\d+)$/, '', (v, q, m) => pageAlbum(v, q, m[1])],
   [/^\/track\/(\d+)$/, '', (v, q, m) => pageTrack(v, q, m[1])],
@@ -1826,7 +2568,7 @@ const routes = [
 ];
 
 function updateNavLinks() {
-  const map = { overview: '/', listens: '/listens', charts: '/charts/artists', discoveries: '/discoveries', explore: '/explore', loved: '/loved' };
+  const map = { overview: '/', listens: '/listens', charts: '/charts/artists', discoveries: '/discoveries', explore: '/explore', reports: '/reports', loved: '/loved', badges: '/badges' };
   const scoped = !!(VIEW_USER && ME?.can_read);
   $$('.nav a[data-nav]').forEach((a) => {
     const base = map[a.dataset.nav];
@@ -1962,9 +2704,9 @@ document.addEventListener('click', (e) => {
   const go = e.target.closest('button[data-go]');
   if (go && !go.closest('.period')) { e.preventDefault(); navigate(go.dataset.go); return; }
   const a = e.target.closest('a[href]');
-  if (!a || a.target || e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+  if (!a || a.target || a.hasAttribute('download') || e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
   const href = a.getAttribute('href');
-  if (!href.startsWith('/') || href.startsWith('//') || href.startsWith('/img/') || href.startsWith('/api/') || href.startsWith('/1/')) return;
+  if (!href.startsWith('/') || href.startsWith('//') || href.startsWith('/img/') || href.startsWith('/api/') || href.startsWith('/1/') || /^\/u\/[^/]+\/badge\//.test(href)) return;
   e.preventDefault();
   navigate(href);
 });

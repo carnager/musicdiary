@@ -37,6 +37,7 @@ func TestInsightsTagsMilestonesAndCollaborators(t *testing.T) {
 
 	st.SaveArtistEnrichment(rhID, "", "", "", map[string]any{
 		"genres":  []string{"Alternative Rock", "Art Rock"},
+		"tags":    []string{"seen live", "rollingstone.de"},
 		"area":    "United Kingdom",
 		"country": "GB",
 	})
@@ -65,6 +66,11 @@ func TestInsightsTagsMilestonesAndCollaborators(t *testing.T) {
 	if len(in.Genres) == 0 || in.Genres[0].Name != "alternative rock" || in.Genres[0].Plays != 3 {
 		t.Fatalf("unexpected top genre: %+v", in.Genres)
 	}
+	for _, g := range in.Genres {
+		if g.Name == "seen live" || g.Name == "rollingstone.de" {
+			t.Fatalf("non-genre tag leaked into Insights.Genres: %+v", in.Genres)
+		}
+	}
 	if in.OldestAlbum == nil || in.OldestAlbum.Year != 1997 || in.NewestAlbum == nil || in.NewestAlbum.Year != 2010 {
 		t.Fatalf("unexpected oldest/newest: %+v / %+v", in.OldestAlbum, in.NewestAlbum)
 	}
@@ -72,14 +78,18 @@ func TestInsightsTagsMilestonesAndCollaborators(t *testing.T) {
 		t.Fatalf("unexpected countries: %+v", in.Countries)
 	}
 
-	// Tag detail (artist genre + album-only genre)
+	// Tag detail (artist genre + album-only genre + unknown tag)
 	td, err := st.TagDetail(ctx, 1, "Art Rock", allRange, 10)
 	if err != nil || td.Plays != 3 || td.ArtistsTotal != 1 || td.AlbumsTotal != 2 {
 		t.Fatalf("TagDetail(Art Rock): %+v err=%v", td, err)
 	}
 	tdAlbum, err := st.TagDetail(ctx, 1, "psychedelic soul", allRange, 10)
-	if err != nil || tdAlbum.AlbumsTotal != 1 || tdAlbum.Plays != 2 {
+	if err != nil || tdAlbum.AlbumsTotal != 1 || tdAlbum.Plays != 2 || tdAlbum.Artists == nil || len(tdAlbum.Artists) != 0 {
 		t.Fatalf("TagDetail(album-only): %+v err=%v", tdAlbum, err)
+	}
+	tdNone, err := st.TagDetail(ctx, 1, "nonexistent", allRange, 10)
+	if err != nil || tdNone.Artists == nil || tdNone.Albums == nil {
+		t.Fatalf("TagDetail(none): %+v err=%v", tdNone, err)
 	}
 
 	// Collaborators

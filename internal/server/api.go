@@ -59,6 +59,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/stats/discoveries", s.read(s.handleDiscoveries))
 	m.HandleFunc("GET /api/stats/insights", s.read(s.handleInsights))
 	m.HandleFunc("GET /api/stats/milestones", s.read(s.handleMilestones))
+	m.HandleFunc("GET /api/stats/report", s.read(s.handleReport))
 	m.HandleFunc("GET /api/tags/{tag}", s.read(s.handleTag))
 	m.HandleFunc("GET /api/export", s.read(s.handleExport))
 
@@ -102,8 +103,9 @@ func (s *Server) routes() {
 	m.HandleFunc("PUT /api/users/{id}", s.sysAdmin(s.handleUpdateUser))
 	m.HandleFunc("DELETE /api/users/{id}", s.sysAdmin(s.handleDeleteUser))
 
-	// images
+	// images & public badges
 	m.HandleFunc("GET /img/{kind}/{id}", s.handleImage)
+	m.HandleFunc("GET /u/{user}/badge/{spec}", s.handleBadge)
 
 	s.lbRoutes()
 	m.HandleFunc("GET /", s.serveStatic)
@@ -488,6 +490,25 @@ func (s *Server) handleMilestones(w http.ResponseWriter, r *http.Request) {
 	u := targetFrom(r)
 	s.cachedJSON(w, r, func() (any, error) {
 		return s.st.Milestones(r.Context(), u.ID)
+	})
+}
+
+func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
+	u := targetFrom(r)
+	period := strings.TrimSpace(r.URL.Query().Get("period"))
+	if period == "" {
+		period = "week"
+	}
+	if period != "week" && period != "month" && period != "year" {
+		apiError(w, 400, "report period must be week, month or year")
+		return
+	}
+	s.cachedJSON(w, r, func() (any, error) {
+		rg, err := s.st.ParseRange(u.ID, period, r.URL.Query().Get("date"), "", "")
+		if err != nil {
+			return nil, rangeError{err}
+		}
+		return s.st.Report(r.Context(), u.ID, rg)
 	})
 }
 

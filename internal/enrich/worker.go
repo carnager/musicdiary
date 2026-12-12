@@ -373,6 +373,7 @@ func (e *Enricher) album(ctx context.Context, t *store.EnrichTarget) error {
 	}
 	var rg *mbReleaseGroup
 	var err error
+	fromSearch := false
 	if rgid == "" && releaseMBID != "" {
 		rg, err = e.c.mbReleaseGroupOfRelease(ctx, releaseMBID)
 		if soft(err) != nil {
@@ -389,11 +390,12 @@ func (e *Enricher) album(ctx context.Context, t *store.EnrichTarget) error {
 		}
 		if rg != nil && store.IsValidMBID(rg.ID) {
 			rgid = rg.ID
+			fromSearch = true
 		}
 	}
-	// Only fetch the release group itself when we know its id but have no
-	// data yet (lookups and searches above already return everything needed).
-	if rgid != "" && rg == nil {
+	// Fetch the full release group when we only have an id, or when search
+	// returned tags (search results omit curated genres).
+	if rgid != "" && (rg == nil || (fromSearch && len(rg.Genres) == 0 && len(rg.Tags) > 0)) {
 		full, err := e.c.mbReleaseGroup(ctx, rgid)
 		if soft(err) != nil {
 			return err

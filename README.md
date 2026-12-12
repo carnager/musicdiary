@@ -129,6 +129,7 @@ GET    /api/stats/clock            weekday × hour heatmap
 GET    /api/stats/discoveries      new artists/albums/tracks, discovery rate, stickiness, comebacks
 GET    /api/stats/insights         top genres, release decades/years, artist origins
 GET    /api/stats/milestones       scrobble milestones (1st, 100th, 1000th, …)
+GET    /api/stats/report           full weekly, monthly or yearly listening report
 GET    /api/tags/{tag}             artists & albums for a genre/tag
 GET    /api/export?format=jsonl|csv  streaming backup/export (supports listen filters)
 GET    /api/artists/{id}  /api/artists/{id}/tracks  /api/albums/{id}  /api/tracks/{id}
@@ -143,6 +144,7 @@ GET|PUT /api/settings, GET|POST|DELETE /api/tokens
 GET|POST /api/users, PUT|DELETE /api/users/{id}   admin user management
 GET    /api/relay                  POST /api/relay/test, /api/relay/retry, DELETE /api/relay/queue
 GET    /img/{artist|album}/{id}    cached artwork (?v=bg for artist backgrounds)
+GET    /u/{user}/badge/{kind}.{svg|png|jpg}  public profile badges (now-playing, recent, top, stats, pill, collage)
 ```
 
 ## Imports

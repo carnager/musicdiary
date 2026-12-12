@@ -36,6 +36,9 @@ type Server struct {
 	cacheMu sync.Mutex
 	cache   map[string]cached
 
+	badgeMu    sync.Mutex
+	badgeCache map[string]cachedBadge
+
 	loginLim loginLimiter
 
 	assetOnce sync.Once
@@ -47,8 +50,14 @@ type cached struct {
 	body []byte
 }
 
+type cachedBadge struct {
+	ver  int64
+	exp  int64
+	body []byte
+}
+
 func New(st *store.Store, enr *enrich.Enricher, imp *importer.Manager, rel *relay.Relay, static fs.FS, version, tmpDir string) *Server {
-	s := &Server{st: st, enr: enr, imp: imp, rel: rel, static: static, version: version, tmpDir: tmpDir, mux: http.NewServeMux(), cache: map[string]cached{}}
+	s := &Server{st: st, enr: enr, imp: imp, rel: rel, static: static, version: version, tmpDir: tmpDir, mux: http.NewServeMux(), cache: map[string]cached{}, badgeCache: map[string]cachedBadge{}}
 	s.routes()
 	return s
 }
