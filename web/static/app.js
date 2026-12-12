@@ -116,6 +116,7 @@ async function api(path, opts = {}) {
   try { data = await r.json(); } catch { }
   if (!r.ok) {
     if (r.status === 401 && !path.startsWith('/api/login')) {
+      LAST_ME_USER = undefined;
       ME && (ME.authenticated = false);
       if (!VIEW_USER && (!ME || !ME.can_read || opts.method)) { navigate('/login?next=' + encodeURIComponent(location.pathname + location.search)); }
     }
@@ -131,6 +132,27 @@ function toast(msg, err) {
   t.hidden = false;
   clearTimeout(toast.t);
   toast.t = setTimeout(() => (t.hidden = true), 3200);
+}
+
+async function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch { /* fall back to execCommand on HTTP or denied permission */ }
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0';
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  ta.setSelectionRange(0, text.length);
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { ok = false; }
+  ta.remove();
+  return ok;
 }
 
 // ---------------------------------------------------------------- range
@@ -1695,13 +1717,13 @@ curl "${origin}/api/stats/top/artists?period=month&limit=10" -H "Authorization: 
     await api(`/api/tokens/${b.dataset.revoke}`, { method: 'DELETE' });
     render();
   }));
-  $$('[data-copy]', view).forEach((b) => b.addEventListener('click', () => {
-    navigator.clipboard?.writeText(b.dataset.copy).then(() => toast('Copied'), () => toast('Copy failed', true));
+  $$('[data-copy]', view).forEach((b) => b.addEventListener('click', async () => {
+    const ok = await copyText(b.dataset.copy);
+    toast(ok ? 'Copied' : 'Copy failed', !ok);
   }));
 }
 
 async function pageLogin(view, q) {
-  document.body.classList.add('no-auth');
   const multi = !!(ME && ME.multi_user);
   view.innerHTML = html`<div class="login">
     <div class="brand-mark" style="margin:0 auto;width:54px;height:54px"><svg viewBox="0 0 32 32" style="width:54px;height:54px"><path d="M8 6h13a3 3 0 0 1 3 3v17a1 1 0 0 1-1 1H9a3 3 0 0 1-3-3V8a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M17 11v8.2a2.6 2.6 0 1 1-1.6-2.4V11h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
@@ -1752,6 +1774,7 @@ function renderNowPlaying() {
   let sel = -1, items = [];
   const close = () => { box.hidden = true; sel = -1; };
   const run = debounce(async () => {
+    if (!ME?.can_read || document.body.classList.contains('no-search')) { close(); return; }
     const qv = input.value.trim();
     if (!qv) { close(); return; }
     let r;
@@ -1782,7 +1805,7 @@ function renderNowPlaying() {
   document.addEventListener('click', (e) => { if (!e.target.closest('.search')) close(); });
   box.addEventListener('click', (e) => { if (e.target.closest('a')) { close(); input.value = ''; } });
   document.addEventListener('keydown', (e) => {
-    if (e.key === '/' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) { e.preventDefault(); input.focus(); }
+    if (e.key === '/' && ME?.can_read && !document.body.classList.contains('no-search') && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) { e.preventDefault(); input.focus(); }
   });
 })();
 
@@ -1807,9 +1830,39 @@ const routes = [
 
 function updateNavLinks() {
   const map = { overview: '/', listens: '/listens', charts: '/charts/artists', discoveries: '/discoveries', explore: '/explore', loved: '/loved' };
+  const scoped = !!(VIEW_USER && ME?.can_read);
   $$('.nav a[data-nav]').forEach((a) => {
     const base = map[a.dataset.nav];
-    if (base) a.setAttribute('href', uHref(base));
+    if (base) a.setAttribute('href', scoped ? uHref(base) : base);
+  });
+  const brandHref = ME?.authenticated ? '/' : (scoped ? uHref('/') : (ME?.can_read ? '/' : '/login'));
+  $$('.brand').forEach((a) => a.setAttribute('href', brandHref));
+}
+
+function updateChrome(path) {
+  const authed = !!ME?.authenticated;
+  const canRead = !!ME?.can_read;
+  const onLogin = !VIEW_USER && path === '/login';
+  const minimal = (!authed && !canRead) || onLogin;
+  document.body.classList.toggle('no-auth', !authed);
+  document.body.classList.toggle('no-read', minimal);
+  document.body.classList.toggle('no-search', !canRead || onLogin);
+
+  const tr = $('#top-right');
+  const showAuth = ME && (ME.password_set || ME.multi_user);
+  if (authed) {
+    tr.innerHTML = html`${ME.multi_user ? html`<a class="user-pill" href="/" title="Your diary">${ME.username}</a>` : ''}${showAuth ? html`<button class="ghost small" id="logout">Log out</button>` : ''}`.s;
+  } else if (showAuth && !onLogin) {
+    tr.innerHTML = html`<a class="btn small" href="/login">Log in</a>`.s;
+  } else {
+    tr.innerHTML = '';
+  }
+  const lo = $('#logout');
+  lo && lo.addEventListener('click', async () => {
+    await api('/api/logout', { method: 'POST' });
+    VIEW_USER = null;
+    await refreshMe();
+    navigate(ME.can_read ? '/' : '/login');
   });
 }
 
@@ -1842,26 +1895,34 @@ async function render() {
     if (seq !== renderSeq) return;
     pollNowPlaying();
   }
+  updateChrome(path);
   updateNavLinks();
 
-  let route = routes.find(([re]) => re.test(path));
-  if (!route || (VIEW_USER && (route[3] || path === '/login'))) {
-    view.innerHTML = empty('Page not found', html`<a href="${ME?.authenticated ? '/' : uHref('/')}">Back to overview</a>`).s;
+  if (!VIEW_USER && path === '/login' && ME?.authenticated) {
+    navigate('/', true);
     return;
   }
   if (VIEW_USER && ME && !ME.can_read) {
-    view.innerHTML = empty('Diary not found', 'This user does not exist or their diary is private.').s;
+    $$('.nav a').forEach((a) => a.classList.remove('active'));
+    view.innerHTML = empty('Diary not found', html`This user does not exist or their diary is private.${ME.authenticated ? html`<div style="margin-top:12px"><a class="btn small" href="/">Back to my diary</a></div>` : ''}`).s;
+    document.title = 'Diary not found · musicdiary';
     return;
   }
   if (!VIEW_USER && path !== '/login' && ME && !ME.can_read) {
     navigate('/login?next=' + encodeURIComponent(rawPath + location.search), true);
     return;
   }
+  let route = routes.find(([re]) => re.test(path));
+  if (!route || (VIEW_USER && (route[3] || path === '/login'))) {
+    $$('.nav a').forEach((a) => a.classList.remove('active'));
+    view.innerHTML = empty('Page not found', html`<a href="${ME?.authenticated ? '/' : uHref('/')}">Back to overview</a>`).s;
+    document.title = 'Page not found · musicdiary';
+    return;
+  }
   if (route[3] && ME && !ME.authenticated) {
     navigate('/login?next=' + encodeURIComponent(rawPath), true);
     return;
   }
-  document.body.classList.toggle('no-auth', !ME?.authenticated);
   $$('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === route[1]));
   const m = path.match(route[0]);
   const loader = setTimeout(() => { if (seq === renderSeq) view.innerHTML = '<div class="loading"><div class="spinner"></div></div>'; }, 120);
@@ -1913,30 +1974,18 @@ document.addEventListener('click', (e) => {
 window.addEventListener('popstate', render);
 $('#menu-btn').addEventListener('click', (e) => { e.stopPropagation(); document.body.classList.toggle('menu-open'); });
 document.addEventListener('click', (e) => { if (document.body.classList.contains('menu-open') && !e.target.closest('.side')) document.body.classList.remove('menu-open'); });
-$('#theme-toggle').addEventListener('click', () => {
+$$('.theme-toggle').forEach((b) => b.addEventListener('click', () => {
   const cur = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
   document.documentElement.dataset.theme = cur;
   try { localStorage.setItem('md-theme', cur); } catch { }
-});
+}));
 
 async function refreshMe() {
   LAST_ME_USER = VIEW_USER;
   ME = await api(VIEW_USER ? '/api/me?user=' + encodeURIComponent(VIEW_USER) : '/api/me');
-  document.body.classList.toggle('no-auth', !ME.authenticated);
-  const tr = $('#top-right');
-  const showAuth = ME.password_set || ME.multi_user;
-  if (ME.authenticated) {
-    tr.innerHTML = html`${ME.multi_user ? html`<a class="user-pill" href="/" title="Your diary">${ME.username}</a>` : ''}${showAuth ? html`<button class="ghost small" id="logout">Log out</button>` : ''}`.s;
-  } else {
-    tr.innerHTML = showAuth ? html`<a class="btn small" href="/login">Log in</a>`.s : '';
-  }
-  const lo = $('#logout');
-  lo && lo.addEventListener('click', async () => {
-    await api('/api/logout', { method: 'POST' });
-    VIEW_USER = null;
-    await refreshMe();
-    navigate(ME.can_read ? '/' : '/login');
-  });
+  const rawPath = location.pathname.replace(/\/+$/, '') || '/';
+  const um = rawPath.match(/^\/u\/([^/]+)(\/.*)?$/);
+  updateChrome(um ? (um[2] || '/') : rawPath);
 }
 
 (async function boot() {

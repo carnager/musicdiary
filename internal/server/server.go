@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -260,9 +261,53 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
-	w.Write([]byte(strings.ReplaceAll(string(b), "{{VERSION}}", s.assetVersion())))
+	doc := strings.ReplaceAll(string(b), "{{VERSION}}", s.assetVersion())
+	doc = strings.ReplaceAll(doc, "{{BODY_CLASS}}", s.initialBodyClass(r))
+	w.Write([]byte(doc))
+}
+
+func (s *Server) initialBodyClass(r *http.Request) string {
+	if s.st == nil {
+		return ""
+	}
+	actor, _ := s.resolveActor(r)
+	p := strings.TrimRight(r.URL.Path, "/")
+	if p == "" {
+		p = "/"
+	}
+	if p == "/login" && actor == nil {
+		return "no-auth no-read no-search"
+	}
+	var target *store.User
+	if strings.HasPrefix(p, "/u/") {
+		rest := strings.TrimPrefix(p, "/u/")
+		name, _, _ := strings.Cut(rest, "/")
+		if decoded, err := url.PathUnescape(name); err == nil {
+			name = decoded
+		}
+		if u, err := s.st.UserByUsername(strings.TrimSpace(name)); err == nil && (u.Public || (actor != nil && actor.ID == u.ID)) {
+			target = u
+		}
+	} else if actor != nil {
+		target = actor
+	} else if s.st.UserCount() == 1 {
+		if u, err := s.st.DefaultUser(); err == nil && u.Public {
+			target = u
+		}
+	}
+	var cls []string
+	if actor == nil {
+		cls = append(cls, "no-auth")
+	}
+	if actor == nil && target == nil {
+		cls = append(cls, "no-read")
+	}
+	if target == nil {
+		cls = append(cls, "no-search")
+	}
+	return strings.Join(cls, " ")
 }
 
 // assetVersion is a hash of the embedded app.js, theme.js and style.css, so a new

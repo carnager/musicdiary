@@ -139,6 +139,7 @@ func (s *Server) lbSubmit(w http.ResponseWriter, r *http.Request) {
 			lbErr(w, 400, err.Error())
 			return
 		}
+		s.enrichNowPlaying(r.Context(), u.ID)
 		s.rel.NowPlaying(u.ID, raw.Payload[0].TrackMetadata)
 		writeJSON(w, 200, map[string]any{"status": "ok"})
 		return

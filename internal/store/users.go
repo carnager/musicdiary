@@ -283,18 +283,3 @@ func (s *Store) DeleteUser(ctx context.Context, userID int64) error {
 		return err
 	})
 }
-
-// EntityVisiblePublicly reports whether an artist or album has been listened
-// to by at least one user with public=1 (used to gate unauthenticated artwork).
-func (s *Store) EntityVisiblePublicly(kind string, id int64) bool {
-	var n int
-	switch kind {
-	case "artist":
-		s.db.QueryRow(`SELECT 1 FROM user_artists ua JOIN users u ON u.id=ua.user_id WHERE ua.artist_id=? AND ua.plays>0 AND u.public=1 LIMIT 1`, id).Scan(&n)
-	case "album":
-		s.db.QueryRow(`SELECT 1 FROM user_albums ua JOIN users u ON u.id=ua.user_id WHERE ua.album_id=? AND ua.plays>0 AND u.public=1 LIMIT 1`, id).Scan(&n)
-	default:
-		return false
-	}
-	return n == 1
-}

@@ -17,25 +17,15 @@ func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	actor, _ := s.resolveActor(r)
-	pub := s.st.EntityVisiblePublicly(kind, id)
-	if actor == nil && !pub {
-		apiError(w, 401, "login required")
-		return
-	}
 	variant := ""
 	if r.URL.Query().Get("v") == "bg" && kind == "artist" {
 		variant = "bg"
-	}
-	cacheScope := "private"
-	if pub {
-		cacheScope = "public"
 	}
 	p := s.enr.ImagePath(kind, id, variant)
 	if st, err := os.Stat(p); err == nil && !st.IsDir() {
 		// short max-age: covers can be replaced by a metadata refresh;
 		// revalidation is cheap thanks to Last-Modified
-		w.Header().Set("Cache-Control", cacheScope+", max-age=600, stale-while-revalidate=86400")
+		w.Header().Set("Cache-Control", "public, max-age=600, stale-while-revalidate=86400")
 		http.ServeFile(w, r, p)
 		return
 	}
@@ -52,7 +42,7 @@ func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
 		s.enr.Request(kind, id)
 		w.Header().Set("Cache-Control", "no-store")
 	} else {
-		w.Header().Set("Cache-Control", cacheScope+", max-age=3600")
+		w.Header().Set("Cache-Control", "public, max-age=3600")
 	}
 	var name string
 	if kind == "artist" {

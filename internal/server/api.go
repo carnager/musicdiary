@@ -340,6 +340,23 @@ func (s *Server) handleNowPlaying(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"playing": np})
 }
 
+func (s *Server) enrichNowPlaying(ctx context.Context, userID int64) {
+	np, err := s.st.NowPlaying(ctx, userID)
+	if err != nil || np == nil {
+		return
+	}
+	if np.AlbumID > 0 {
+		if _, enriched, exists := s.st.Image("album", np.AlbumID); exists && !enriched {
+			s.enr.Request("album", np.AlbumID)
+		}
+	}
+	if np.ArtistID > 0 {
+		if _, enriched, exists := s.st.Image("artist", np.ArtistID); exists && !enriched {
+			s.enr.Request("artist", np.ArtistID)
+		}
+	}
+}
+
 func (s *Server) handleSetNowPlaying(w http.ResponseWriter, r *http.Request) {
 	u := actorFrom(r)
 	var in store.ListenInput
@@ -351,6 +368,7 @@ func (s *Server) handleSetNowPlaying(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, err.Error())
 		return
 	}
+	s.enrichNowPlaying(r.Context(), u.ID)
 	s.rel.NowPlaying(u.ID, relay.FromInput(in).TrackMetadata)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }

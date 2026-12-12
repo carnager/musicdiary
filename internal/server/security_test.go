@@ -290,10 +290,8 @@ func TestPrivateModeInfoDisclosureBlocked(t *testing.T) {
 	getJSON(t, srv, "/1/user/alice/listens", 401)
 	getJSON(t, srv, "/1/user/nonexistent/listens", 401)
 
-	// /img/artist/999999 returns 404 (when authenticated), and existing artist uses Cache-Control: private.
-	cookie := loginSession(t, srv, "secret123")
+	// /img/artist/999999 returns 404, and existing artist artwork loads even unauthenticated.
 	req := httptest.NewRequest("GET", "/img/artist/999999", nil)
-	req.AddCookie(cookie)
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
 	if rec.Code != 404 {
@@ -304,14 +302,13 @@ func TestPrivateModeInfoDisclosureBlocked(t *testing.T) {
 	aid := sr.Artists[0].ID
 	st.SaveArtistEnrichment(aid, "", "", "", map[string]any{})
 	req = httptest.NewRequest("GET", fmt.Sprintf("/img/artist/%d", aid), nil)
-	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
 	if rec.Code != 200 {
 		t.Fatalf("existing artist placeholder -> %d", rec.Code)
 	}
-	if !strings.HasPrefix(rec.Header().Get("Cache-Control"), "private") {
-		t.Fatalf("expected private Cache-Control in private mode, got %q", rec.Header().Get("Cache-Control"))
+	if !strings.HasPrefix(rec.Header().Get("Cache-Control"), "public") {
+		t.Fatalf("expected public Cache-Control for artwork, got %q", rec.Header().Get("Cache-Control"))
 	}
 }
 

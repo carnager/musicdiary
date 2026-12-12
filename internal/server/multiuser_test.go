@@ -206,8 +206,8 @@ func TestMultiUserPublicProfilesCacheAndListenBrainz(t *testing.T) {
 		t.Fatalf("bob top artists leaked/wrong (cache bleed?): %s", recB.Body.String())
 	}
 
-	// Artwork gating: Alice's public artist image is accessible unauthenticated with Cache-Control: public;
-	// Bob's private-only artist image returns 401 to unauthenticated callers.
+	// Artwork always loads even without authentication (including private entities and
+	// now-playing-only albums with 0 scrobbles, such as a Navidrome playing_now push).
 	srA, _ := st.Search(ctx, alice.ID, "Alice Artist", 1)
 	srB, _ := st.Search(ctx, bob.ID, "Bob Artist", 1)
 	st.SaveArtistEnrichment(srA.Artists[0].ID, "", "", "", map[string]any{})
@@ -218,7 +218,65 @@ func TestMultiUserPublicProfilesCacheAndListenBrainz(t *testing.T) {
 		t.Fatalf("public artist img -> %d cc=%q", imgA.Code, imgA.Header().Get("Cache-Control"))
 	}
 	imgB := authedReq(srv, "GET", fmt.Sprintf("/img/artist/%d", srB.Artists[0].ID), "", nil)
-	if imgB.Code != 401 {
-		t.Fatalf("private artist img unauthenticated -> %d, want 401", imgB.Code)
+	if imgB.Code != 200 || !strings.HasPrefix(imgB.Header().Get("Cache-Control"), "public") {
+		t.Fatalf("artist img unauthenticated -> %d cc=%q, want 200 public", imgB.Code, imgB.Header().Get("Cache-Control"))
+	}
+
+	// Now-playing-only album (0 scrobbles yet) serves placeholder with no-store unauthenticated.
+	npBody := `{"listen_type":"playing_now","payload":[{"track_metadata":{"artist_name":"Dismember","track_name":"When Hatred Killed the Light","release_name":"Death Metal","additional_info":{"submission_client":"navidrome"}}}]}`
+	npReq := httptest.NewRequest("POST", "/1/submit-listens", strings.NewReader(npBody))
+	npReq.Header.Set("Authorization", "Token "+tokAlice)
+	npRec := httptest.NewRecorder()
+	srv.ServeHTTP(npRec, npReq)
+	if npRec.Code != 200 {
+		t.Fatalf("playing_now -> %d: %s", npRec.Code, npRec.Body.String())
+	}
+	np, err := st.NowPlaying(ctx, alice.ID)
+	if err != nil || np == nil || np.AlbumID == 0 {
+		t.Fatalf("expected now_playing with album_id, got %+v err=%v", np, err)
+	}
+	imgNP := authedReq(srv, "GET", fmt.Sprintf("/img/album/%d", np.AlbumID), "", nil)
+	if imgNP.Code != 200 || imgNP.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("now-playing album img unauthenticated -> %d cc=%q, want 200 no-store", imgNP.Code, imgNP.Header().Get("Cache-Control"))
+	}
+}
+
+func TestInitialBodyClassMultiUserAndPublic(t *testing.T) {
+	srv, st := newTestServer(t)
+	st.SetUserPassword(1, HashPassword("adminpass"))
+	st.SetUserUsername(1, "admin")
+	alice, err := st.CreateUser("alice", HashPassword("alicepass"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.SetUserPublic(alice.ID, true)
+	if _, err := st.CreateUser("bob", HashPassword("bobpass"), false); err != nil {
+		t.Fatal(err)
+	}
+	aliceCookie := loginUser(t, srv, "alice", "alicepass")
+
+	for _, tc := range []struct {
+		path   string
+		cookie *http.Cookie
+		want   string
+	}{
+		{"/", nil, "no-auth no-read no-search"},
+		{"/listens", nil, "no-auth no-read no-search"},
+		{"/login", nil, "no-auth no-read no-search"},
+		{"/u/alice", nil, "no-auth"},
+		{"/u/alice/listens", nil, "no-auth"},
+		{"/u/bob", nil, "no-auth no-read no-search"},
+		{"/u/nobody", nil, "no-auth no-read no-search"},
+		{"/", aliceCookie, ""},
+		{"/u/alice", aliceCookie, ""},
+		{"/u/bob", aliceCookie, "no-search"},
+	} {
+		req := httptest.NewRequest("GET", tc.path, nil)
+		if tc.cookie != nil {
+			req.AddCookie(tc.cookie)
+		}
+		if got := srv.initialBodyClass(req); got != tc.want {
+			t.Errorf("initialBodyClass(%s, authed=%v) = %q, want %q", tc.path, tc.cookie != nil, got, tc.want)
+		}
 	}
 }

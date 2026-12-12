@@ -87,6 +87,15 @@ h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -.01em; }
 .nav-sep { height: 1px; background: var(--line); margin: 12px 8px; }
 .side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 12px; }
 body.no-auth .auth-only { display: none !important; }
+body:not(.no-read) .no-read-only { display: none !important; }
+body.no-read .shell { grid-template-columns: 1fr; }
+body.no-read .side,
+body.no-read .top .menu-btn,
+body.no-search .search { display: none !important; }
+body.no-read .top-brand { padding: 0; }
+body.no-read .top .theme-toggle { margin-left: auto; }
+body.no-read .top-right { margin-left: 0; }
+body.no-read .top-right:empty { display: none; }
 
 .main { min-width: 0; display: flex; flex-direction: column; }
 .top {

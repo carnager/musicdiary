@@ -9,7 +9,7 @@
 <link rel="stylesheet" href="/style.css?v={{VERSION}}">
 <script src="/theme.js?v={{VERSION}}"></script>
 </head>
-<body>
+<body class="{{BODY_CLASS}}">
 <div class="shell">
   <aside class="side" id="side">
     <a href="/" class="brand"><span class="brand-mark"><svg viewBox="0 0 32 32"><path d="M8 6h13a3 3 0 0 1 3 3v17a1 1 0 0 1-1 1H9a3 3 0 0 1-3-3V8a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M17 11v8.2a2.6 2.6 0 1 1-1.6-2.4V11h4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span>music<b>diary</b></span></a>
@@ -20,24 +20,26 @@
       <a href="/discoveries" data-nav="discoveries"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m15.5 8.5-2 5-5 2 2-5z"/></svg>Discoveries</a>
       <a href="/explore" data-nav="explore"><svg viewBox="0 0 24 24"><path d="M4 7h10M4 12h16M4 17h7"/><circle cx="17.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>Explore</a>
       <a href="/loved" data-nav="loved"><svg viewBox="0 0 24 24"><path d="M12 20s-7.5-4.6-7.5-10A4.3 4.3 0 0 1 12 7.4 4.3 4.3 0 0 1 19.5 10c0 5.4-7.5 10-7.5 10z"/></svg>Loved</a>
-      <div class="nav-sep"></div>
+      <div class="nav-sep auth-only"></div>
       <a href="/import" data-nav="import" class="auth-only"><svg viewBox="0 0 24 24"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 20h14"/></svg>Import</a>
       <a href="/settings" data-nav="settings" class="auth-only"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7"/></svg>Settings</a>
     </nav>
     <div class="side-foot">
       <div id="side-np"></div>
-      <button class="ghost small" id="theme-toggle" title="Switch between light and dark">Light/dark</button>
+      <button class="ghost small theme-toggle" id="theme-toggle" title="Switch between light and dark">Light/dark</button>
     </div>
   </aside>
   <div class="main">
     <header class="top">
       <button class="icon-btn menu-btn" id="menu-btn" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+      <a href="/" class="brand top-brand no-read-only"><span class="brand-mark"><svg viewBox="0 0 32 32"><path d="M8 6h13a3 3 0 0 1 3 3v17a1 1 0 0 1-1 1H9a3 3 0 0 1-3-3V8a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M17 11v8.2a2.6 2.6 0 1 1-1.6-2.4V11h4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span>music<b>diary</b></span></a>
       <div class="search">
         <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
         <input id="search" type="search" placeholder="Search artists, albums, tracks…" autocomplete="off" spellcheck="false">
         <kbd>/</kbd>
         <div class="search-results" id="search-results" hidden></div>
       </div>
+      <button class="ghost small theme-toggle no-read-only" title="Switch between light and dark">Light/dark</button>
       <div class="top-right" id="top-right"></div>
     </header>
     <main id="view" class="view"></main>
