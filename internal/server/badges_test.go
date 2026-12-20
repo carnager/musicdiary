@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"image/color"
 	"image/jpeg"
 	"image/png"
 	"net/http/httptest"
@@ -145,6 +146,68 @@ func TestPublicBadgesAndReportAPI(t *testing.T) {
 		srv.ServeHTTP(rec, httptest.NewRequest("GET", bad, nil))
 		if rec.Code != 404 {
 			t.Fatalf("GET %s -> %d, want 404", bad, rec.Code)
+		}
+	}
+}
+
+func TestPlaybackBadgeAccent(t *testing.T) {
+	srv, st := newTestServer(t)
+	ctx := context.Background()
+	u, err := st.DefaultUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetUserPublic(u.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	track := store.ListenInput{Artist: "Artist", Track: "Track", ListenedAt: time.Now().Unix() - 300}
+	if _, err := st.AddListens(ctx, u.ID, []store.ListenInput{track}); err != nil {
+		t.Fatal(err)
+	}
+	get := func(path string) []byte {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest("GET", "/u/"+u.Username+"/badge/"+path, nil))
+		if rec.Code != 200 {
+			t.Fatalf("%s returned %d", path, rec.Code)
+		}
+		return rec.Body.Bytes()
+	}
+	for _, live := range []bool{false, true} {
+		status := "LAST PLAYED"
+		if live {
+			if err := st.SetNowPlaying(ctx, u.ID, store.ListenInput{Artist: "Artist", Track: "Live"}); err != nil {
+				t.Fatal(err)
+			}
+			status = "NOW PLAYING"
+			if !bytes.Contains(get("now-playing.svg"), []byte(`fill="#59d38f">NOW PLAYING`)) {
+				t.Error("default live status should stay green")
+			}
+		}
+		for kind, label := range map[string]string{"now-playing": status, "recent": "Recent tracks"} {
+			svg := get(kind + ".svg?accent=4fd1b2")
+			if !bytes.Contains(svg, []byte(`fill="#4fd1b2">`+label)) {
+				t.Errorf("missing accent on %s", label)
+			}
+			if live && kind == "recent" && !bytes.Contains(svg, []byte(`fill="#4fd1b2">now<`)) {
+				t.Error("missing accent on live timestamp")
+			}
+			im, err := png.Decode(bytes.NewReader(get(kind + ".png?accent=4fd1b2")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for y := 0; y < 40 && !found; y++ {
+				for x := 0; x < im.Bounds().Dx(); x++ {
+					if color.RGBAModel.Convert(im.At(x, y)) == (color.RGBA{0x4f, 0xd1, 0xb2, 0xff}) {
+						found = true
+						break
+					}
+				}
+			}
+			if !found {
+				t.Errorf("missing PNG accent on %s (live=%v)", kind, live)
+			}
 		}
 	}
 }

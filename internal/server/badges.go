@@ -105,18 +105,19 @@ type badgeTheme struct {
 	Text2       color.NRGBA
 	Text3       color.NRGBA
 	Accent      color.NRGBA
+	HasAccent   bool
 	Live        color.NRGBA
 }
 
-func (t badgeTheme) bgHex() string      { return hexRGBA(t.BG) }
-func (t badgeTheme) surfHex() string    { return hexRGBA(t.Surface) }
-func (t badgeTheme) surf2Hex() string   { return hexRGBA(t.Surface2) }
-func (t badgeTheme) borderHex() string  { return hexRGBA(t.BorderCol) }
-func (t badgeTheme) textHex() string    { return hexRGBA(t.Text) }
-func (t badgeTheme) text2Hex() string   { return hexRGBA(t.Text2) }
-func (t badgeTheme) text3Hex() string   { return hexRGBA(t.Text3) }
-func (t badgeTheme) accentHex() string  { return hexRGBA(t.Accent) }
-func (t badgeTheme) liveHex() string    { return hexRGBA(t.Live) }
+func (t badgeTheme) bgHex() string     { return hexRGBA(t.BG) }
+func (t badgeTheme) surfHex() string   { return hexRGBA(t.Surface) }
+func (t badgeTheme) surf2Hex() string  { return hexRGBA(t.Surface2) }
+func (t badgeTheme) borderHex() string { return hexRGBA(t.BorderCol) }
+func (t badgeTheme) textHex() string   { return hexRGBA(t.Text) }
+func (t badgeTheme) text2Hex() string  { return hexRGBA(t.Text2) }
+func (t badgeTheme) text3Hex() string  { return hexRGBA(t.Text3) }
+func (t badgeTheme) accentHex() string { return hexRGBA(t.Accent) }
+func (t badgeTheme) liveHex() string   { return hexRGBA(t.Live) }
 
 func hexRGBA(c color.NRGBA) string {
 	return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B)
@@ -188,6 +189,7 @@ func themeFromRequest(r *http.Request) badgeTheme {
 	}
 	if acc, ok := parseHexColor(q.Get("accent")); ok {
 		t.Accent = acc
+		t.HasAccent = true
 	}
 	return t
 }
@@ -788,20 +790,21 @@ func (s *Server) renderNowPlayingBadge(ctx context.Context, u *store.User, ext s
 		subLine += " · " + d.Album
 	}
 
+	statusCol := t.Text3
+	if t.HasAccent {
+		statusCol = t.Accent
+	} else if d.Live {
+		statusCol = t.Live
+	}
+
 	if ext == "svg" {
 		var b strings.Builder
 		b.WriteString(svgCardShell(w, h, t))
 		b.WriteString(`<defs><clipPath id="art"><rect x="16" y="16" width="72" height="72" rx="7"/></clipPath></defs>`)
 		fmt.Fprintf(&b, `<image x="16" y="16" width="72" height="72" clip-path="url(#art)" preserveAspectRatio="xMidYMid slice" href="%s"/>`, thumbDataURI(thumb))
-		dotCol := t.text3Hex()
-		statusCol := t.text3Hex()
-		if d.Live {
-			dotCol = t.liveHex()
-			statusCol = t.liveHex()
-		}
-		fmt.Fprintf(&b, `<circle cx="%d" cy="29" r="3.5" fill="%s"/>`, tx+4, dotCol)
+		fmt.Fprintf(&b, `<circle cx="%d" cy="29" r="3.5" fill="%s"/>`, tx+4, hexRGBA(statusCol))
 		fmt.Fprintf(&b, `<text x="%d" y="33" font-family="%s" font-size="10" font-weight="700" letter-spacing="0.6" fill="%s">%s</text>`,
-			tx+14, svgFontFamily, statusCol, html.EscapeString(truncateText(fBold10, d.Status, statusMaxW)))
+			tx+14, svgFontFamily, hexRGBA(statusCol), html.EscapeString(truncateText(fBold10, d.Status, statusMaxW)))
 		fmt.Fprintf(&b, `<text x="%d" y="33" text-anchor="end" font-family="%s" font-size="11" fill="%s">%s</text>`,
 			w-16, svgFontFamily, t.text3Hex(), html.EscapeString(userLabel))
 		fmt.Fprintf(&b, `<text x="%d" y="59" font-family="%s" font-size="15" font-weight="700" fill="%s">%s</text>`,
@@ -814,13 +817,7 @@ func (s *Server) renderNowPlayingBadge(ctx context.Context, u *store.User, ext s
 
 	im := pngCardCanvas(w, h, t)
 	drawThumbClipped(im, image.Rect(16, 16, 16+artSize, 16+artSize), 7, thumb)
-	dotCol := t.Text3
-	statusCol := t.Text3
-	if d.Live {
-		dotCol = t.Live
-		statusCol = t.Live
-	}
-	fillCircle(im, float64(tx+4), 29, 3.5, dotCol)
+	fillCircle(im, float64(tx+4), 29, 3.5, statusCol)
 	drawText(im, fBold10, tx+14, 33, d.Status, statusCol, statusMaxW)
 	drawTextRight(im, fReg11, w-16, 33, userLabel, t.Text3)
 	drawText(im, fBold15, tx, 59, d.Track, t.Text, textMaxW)
@@ -880,6 +877,11 @@ func (s *Server) renderRecentBadge(ctx context.Context, u *store.User, ext strin
 	userLabel := "@" + u.Username
 	tx := 16 + 32 + 10
 
+	headingCol, liveCol := t.Text, t.Live
+	if t.HasAccent {
+		headingCol, liveCol = t.Accent, t.Accent
+	}
+
 	if ext == "svg" {
 		var b strings.Builder
 		b.WriteString(svgCardShell(w, h, t))
@@ -889,7 +891,7 @@ func (s *Server) renderRecentBadge(ctx context.Context, u *store.User, ext strin
 			fmt.Fprintf(&b, `<clipPath id="r%d"><rect x="16" y="%d" width="32" height="32" rx="5"/></clipPath>`, i, y)
 		}
 		b.WriteString(`</defs>`)
-		fmt.Fprintf(&b, `<text x="16" y="27" font-family="%s" font-size="13" font-weight="700" fill="%s">Recent tracks</text>`, svgFontFamily, t.textHex())
+		fmt.Fprintf(&b, `<text x="16" y="27" font-family="%s" font-size="13" font-weight="700" fill="%s">Recent tracks</text>`, svgFontFamily, hexRGBA(headingCol))
 		fmt.Fprintf(&b, `<text x="%d" y="27" text-anchor="end" font-family="%s" font-size="11" fill="%s">%s</text>`, w-16, svgFontFamily, t.text3Hex(), html.EscapeString(userLabel))
 		fmt.Fprintf(&b, `<line x1="16" y1="%d" x2="%d" y2="%d" stroke="%s" stroke-opacity="%s"/>`, headH-1, w-16, headH-1, t.borderHex(), map[bool]string{true: "0.25", false: "1"}[t.Transparent])
 		if len(rows) == 0 {
@@ -903,7 +905,7 @@ func (s *Server) renderRecentBadge(ctx context.Context, u *store.User, ext strin
 			maxW := w - tx - 16 - tw - 12
 			timeCol := t.text3Hex()
 			if rr.Live {
-				timeCol = t.liveHex()
+				timeCol = hexRGBA(liveCol)
 			}
 			fmt.Fprintf(&b, `<text x="%d" y="%d" font-family="%s" font-size="13" font-weight="600" fill="%s">%s</text>`,
 				tx, y+19, svgFontFamily, t.textHex(), html.EscapeString(truncateText(fBold13, rr.Track, maxW)))
@@ -917,7 +919,7 @@ func (s *Server) renderRecentBadge(ctx context.Context, u *store.User, ext strin
 	}
 
 	im := pngCardCanvas(w, h, t)
-	drawText(im, fHead, 16, 27, "Recent tracks", t.Text, w-120)
+	drawText(im, fHead, 16, 27, "Recent tracks", headingCol, w-120)
 	drawTextRight(im, fReg11, w-16, 27, userLabel, t.Text3)
 	fillRect(im, image.Rect(16, headH-1, w-16, headH), t.BorderCol)
 	if len(rows) == 0 {
@@ -934,7 +936,7 @@ func (s *Server) renderRecentBadge(ctx context.Context, u *store.User, ext strin
 		drawText(im, fReg11, tx, y+34, rr.Artist, t.Text2, maxW)
 		timeCol := t.Text3
 		if rr.Live {
-			timeCol = t.Live
+			timeCol = liveCol
 		}
 		drawTextRight(im, fReg11, w-16, y+24, rr.Time, timeCol)
 	}
