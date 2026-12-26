@@ -23,6 +23,10 @@
       nixosModules.default = import ./nix/nixos.nix self;
       homeManagerModules.default = import ./nix/home-manager.nix self;
 
+      checks = forAll (pkgs: {
+        modules = import ./nix/checks.nix { inherit self nixpkgs pkgs; };
+      });
+
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
           inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.musicdiary ];

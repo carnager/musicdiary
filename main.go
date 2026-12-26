@@ -35,6 +35,23 @@ func env(k, def string) string {
 	return def
 }
 
+// secret reads a credential from the environment, or from the file that the
+// variable with _FILE appended names.
+func secret(k string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	file := os.Getenv(k + "_FILE")
+	if file == "" {
+		return ""
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		log.Printf("%s_FILE: %v", k, err)
+	}
+	return strings.TrimSpace(string(b))
+}
+
 func defaultDataDir() string {
 	if d := os.Getenv("XDG_DATA_HOME"); d != "" {
 		return filepath.Join(d, "musicdiary")
@@ -65,6 +82,7 @@ Flags:
 	flag.PrintDefaults()
 	fmt.Fprint(os.Stderr, `
 Environment: MD_LISTEN, MD_DATA, MD_BACKUPS, MD_MODULES, MD_TZ, MD_USER, MD_LASTFM_KEY, MD_FANART_KEY, MD_TMDB_TOKEN
+Keys can also come from files: MD_LASTFM_KEY_FILE, MD_FANART_KEY_FILE, MD_TMDB_TOKEN_FILE
 `)
 }
 
@@ -109,7 +127,10 @@ func main() {
 
 	// Seed server-wide API keys from the environment.
 	for k, e := range map[string]string{"lastfm_key": "MD_LASTFM_KEY", "fanart_key": "MD_FANART_KEY", "tmdb_token": "MD_TMDB_TOKEN"} {
-		if v := os.Getenv(e); v != "" && st.Setting(k) == "" {
+		if st.Setting(k) != "" {
+			continue
+		}
+		if v := secret(e); v != "" {
 			st.SetSetting(k, v)
 		}
 	}

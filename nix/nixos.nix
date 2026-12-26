@@ -7,87 +7,76 @@ self:
 }:
 let
   cfg = config.services.musicdiary;
+  secrets = lib.filterAttrs (_: file: file != null) {
+    MD_LASTFM_KEY = cfg.lastfmKeyFile;
+    MD_FANART_KEY = cfg.fanartKeyFile;
+    MD_TMDB_TOKEN = cfg.tmdbTokenFile;
+  };
 in
 {
-  options.services.musicdiary = {
-    enable = lib.mkEnableOption "musicdiary, a self-hosted ListenBrainz-compatible scrobble diary";
+  options.services.musicdiary =
+    import ./options.nix {
+      inherit self lib pkgs;
+      secretType = lib.types.path;
+    }
+    // {
+      enable = lib.mkEnableOption "musicdiary, a self-hosted ListenBrainz-compatible scrobble diary";
 
-    package = lib.mkOption {
-      type = lib.types.package;
-      default = self.packages.${pkgs.stdenv.hostPlatform.system}.musicdiary;
-      defaultText = lib.literalExpression "musicdiary.packages.\${system}.musicdiary";
-      description = "The musicdiary package.";
-    };
+      user = lib.mkOption {
+        type = lib.types.str;
+        default = "musicdiary";
+        description = "User musicdiary runs as. The user `musicdiary` is created; another must exist.";
+      };
 
-    user = lib.mkOption {
-      type = lib.types.str;
-      default = "musicdiary";
-      description = "User musicdiary runs as. The user `musicdiary` is created; another must exist.";
-    };
+      group = lib.mkOption {
+        type = lib.types.str;
+        default = "musicdiary";
+        description = "Group musicdiary runs as. The group `musicdiary` is created.";
+      };
 
-    group = lib.mkOption {
-      type = lib.types.str;
-      default = "musicdiary";
-      description = "Group musicdiary runs as. The group `musicdiary` is created.";
-    };
+      dataDir = lib.mkOption {
+        type = lib.types.path;
+        default = "/var/lib/musicdiary";
+        description = "Directory holding the SQLite database and cached artwork.";
+      };
 
-    dataDir = lib.mkOption {
-      type = lib.types.path;
-      default = "/var/lib/musicdiary";
-      description = "Directory holding the SQLite database and cached artwork.";
-    };
+      backupDir = lib.mkOption {
+        type = lib.types.nullOr lib.types.path;
+        default = null;
+        example = "/mnt/backup/musicdiary";
+        description = ''
+          Directory for database backups (`MD_BACKUPS`). Defaults to `backups` in
+          the data directory. The directory is created for and
+          owned by the service user.
+        '';
+      };
 
-    listen = lib.mkOption {
-      type = lib.types.str;
-      default = "127.0.0.1:8420";
-      example = ":8420";
-      description = ''
-        Address and port the HTTP server listens on (`MD_LISTEN`). Defaults to
-        loopback; put it behind a reverse proxy or set `:8420` for all
-        interfaces.
-      '';
-    };
+      openFirewall = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Whether to open the port from `listen` in the firewall.";
+      };
 
-    timezone = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
-      default = null;
-      example = "Europe/Berlin";
-      description = ''
-        Time zone for days, weeks and the listening clock (`MD_TZ`). Defaults to
-        the saved setting or system time zone.
-      '';
-    };
+      environment = lib.mkOption {
+        type = lib.types.attrsOf lib.types.str;
+        default = { };
+        description = ''
+          Additional environment variables for musicdiary. They end up in the Nix
+          store, so use the options for key files or `environmentFile` for
+          secrets.
+        '';
+      };
 
-    username = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
-      default = null;
-      example = "me";
-      description = ''
-        Initial username used in ListenBrainz API URLs (`MD_USER`). Only applied
-        while the setting is unset in the database.
-      '';
+      environmentFile = lib.mkOption {
+        type = lib.types.nullOr lib.types.path;
+        default = null;
+        example = "/run/secrets/musicdiary.env";
+        description = ''
+          File with `NAME=value` lines loaded into musicdiary's environment. They
+          override the other options.
+        '';
+      };
     };
-
-    environment = lib.mkOption {
-      type = lib.types.attrsOf lib.types.str;
-      default = { };
-      description = ''
-        Additional environment variables for musicdiary. Put secrets such as
-        `MD_LASTFM_KEY` and `MD_FANART_KEY` in `environmentFile` instead: these
-        end up in the Nix store.
-      '';
-    };
-
-    environmentFile = lib.mkOption {
-      type = lib.types.nullOr lib.types.path;
-      default = null;
-      example = "/run/secrets/musicdiary.env";
-      description = ''
-        File with `NAME=value` lines loaded into musicdiary's environment, for
-        secrets such as `MD_LASTFM_KEY` and `MD_FANART_KEY`.
-      '';
-    };
-  };
 
   config = lib.mkIf cfg.enable {
     environment.systemPackages = [ cfg.package ];
@@ -101,31 +90,45 @@ in
     };
     users.groups = lib.mkIf (cfg.group == "musicdiary") { musicdiary = { }; };
 
-    systemd.tmpfiles.rules = [ "d '${cfg.dataDir}' 0750 ${cfg.user} ${cfg.group} - -" ];
+    networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall [
+      (lib.toInt (lib.last (lib.splitString ":" cfg.listen)))
+    ];
+
+    systemd.tmpfiles.rules = map (dir: "d '${dir}' 0750 ${cfg.user} ${cfg.group} - -") (
+      [ cfg.dataDir ] ++ lib.optional (cfg.backupDir != null) cfg.backupDir
+    );
 
     systemd.services.musicdiary = {
       description = "musicdiary scrobble diary";
       wantedBy = [ "multi-user.target" ];
       wants = [ "network-online.target" ];
       after = [ "network-online.target" ];
-      environment =
-        {
-          HOME = cfg.dataDir;
-          MD_DATA = cfg.dataDir;
-          MD_LISTEN = cfg.listen;
-        }
-        // lib.optionalAttrs (cfg.timezone != null) { MD_TZ = cfg.timezone; }
-        // lib.optionalAttrs (cfg.username != null) { MD_USER = cfg.username; }
-        // cfg.environment;
+      unitConfig.RequiresMountsFor = [
+        cfg.dataDir
+      ]
+      ++ lib.optional (cfg.backupDir != null) cfg.backupDir;
+      environment = {
+        HOME = cfg.dataDir;
+        MD_DATA = cfg.dataDir;
+        MD_LISTEN = cfg.listen;
+        MD_MODULES = lib.concatStringsSep "," cfg.modules;
+      }
+      // lib.optionalAttrs (cfg.backupDir != null) { MD_BACKUPS = cfg.backupDir; }
+      // lib.mapAttrs' (name: _: lib.nameValuePair "${name}_FILE" "%d/${name}") secrets
+      // lib.optionalAttrs (cfg.timezone != null) { MD_TZ = cfg.timezone; }
+      // lib.optionalAttrs (cfg.username != null) { MD_USER = cfg.username; }
+      // cfg.environment;
       serviceConfig = {
         User = cfg.user;
         Group = cfg.group;
         WorkingDirectory = cfg.dataDir;
         EnvironmentFile = lib.mkIf (cfg.environmentFile != null) cfg.environmentFile;
+        # Read by systemd, so the files may belong to root.
+        LoadCredential = lib.mapAttrsToList (name: file: "${name}:${toString file}") secrets;
         ExecStart = "${lib.getExe cfg.package} serve";
         Restart = "on-failure";
         RestartSec = 5;
-        ReadWritePaths = [ cfg.dataDir ];
+        ReadWritePaths = [ cfg.dataDir ] ++ lib.optional (cfg.backupDir != null) cfg.backupDir;
         NoNewPrivileges = true;
         PrivateTmp = true;
         PrivateDevices = true;

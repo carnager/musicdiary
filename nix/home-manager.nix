@@ -10,62 +10,53 @@ let
   quote = s: ''"${lib.replaceStrings [ "\\" "\"" ] [ "\\\\" "\\\"" ] s}"'';
 in
 {
-  options.services.musicdiary = {
-    enable = lib.mkEnableOption "musicdiary as a user service";
+  options.services.musicdiary =
+    import ./options.nix {
+      inherit self lib pkgs;
+      secretType = lib.types.str;
+    }
+    // {
+      enable = lib.mkEnableOption "musicdiary as a user service";
 
-    package = lib.mkOption {
-      type = lib.types.package;
-      default = self.packages.${pkgs.stdenv.hostPlatform.system}.musicdiary;
-      defaultText = lib.literalExpression "musicdiary.packages.\${system}.musicdiary";
-      description = "The musicdiary package.";
-    };
+      dataDir = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "/srv/musicdiary";
+        description = ''
+          Directory holding the SQLite database and cached artwork (`MD_DATA`).
+          Defaults to `~/.local/share/musicdiary`.
+        '';
+      };
 
-    listen = lib.mkOption {
-      type = lib.types.str;
-      default = "127.0.0.1:8420";
-      example = ":8420";
-      description = "Address and port the HTTP server listens on (`MD_LISTEN`).";
-    };
+      backupDir = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "/mnt/backup/musicdiary";
+        description = ''
+          Directory for database backups (`MD_BACKUPS`). Defaults to `backups` in
+          the data directory.
+        '';
+      };
 
-    timezone = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
-      default = null;
-      example = "Europe/Berlin";
-      description = ''
-        Time zone for days, weeks and the listening clock (`MD_TZ`). Defaults to
-        the saved setting or system time zone.
-      '';
-    };
+      environment = lib.mkOption {
+        type = lib.types.attrsOf lib.types.str;
+        default = { };
+        description = ''
+          Additional environment variables for musicdiary. They end up in the Nix
+          store, so use the options for key files, `environmentFile` or
+          `~/.config/musicdiary/env` for secrets.
+        '';
+      };
 
-    username = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
-      default = null;
-      example = "me";
-      description = ''
-        Initial username used in ListenBrainz API URLs (`MD_USER`). Only applied
-        while the setting is unset in the database.
-      '';
+      environmentFile = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = ''
+          File with `NAME=value` lines loaded into musicdiary's environment.
+          `~/.config/musicdiary/env` is read in any case, if it exists.
+        '';
+      };
     };
-
-    environment = lib.mkOption {
-      type = lib.types.attrsOf lib.types.str;
-      default = { };
-      description = ''
-        Additional environment variables for musicdiary. Put secrets such as
-        `MD_LASTFM_KEY` and `MD_FANART_KEY` in `environmentFile` or
-        `~/.config/musicdiary/env` instead: these end up in the Nix store.
-      '';
-    };
-
-    environmentFile = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
-      default = null;
-      description = ''
-        File with `NAME=value` lines loaded into musicdiary's environment.
-        `~/.config/musicdiary/env` is read in any case, if it exists.
-      '';
-    };
-  };
 
   config = lib.mkIf cfg.enable {
     home.packages = [ cfg.package ];
@@ -80,9 +71,17 @@ in
         Environment = lib.mapAttrsToList (n: v: quote "${n}=${v}") (
           {
             MD_LISTEN = cfg.listen;
+            MD_MODULES = lib.concatStringsSep "," cfg.modules;
           }
-          // lib.optionalAttrs (cfg.timezone != null) { MD_TZ = cfg.timezone; }
-          // lib.optionalAttrs (cfg.username != null) { MD_USER = cfg.username; }
+          // lib.filterAttrs (_: value: value != null) {
+            MD_DATA = cfg.dataDir;
+            MD_BACKUPS = cfg.backupDir;
+            MD_TZ = cfg.timezone;
+            MD_USER = cfg.username;
+            MD_LASTFM_KEY_FILE = cfg.lastfmKeyFile;
+            MD_FANART_KEY_FILE = cfg.fanartKeyFile;
+            MD_TMDB_TOKEN_FILE = cfg.tmdbTokenFile;
+          }
           // cfg.environment
         );
         EnvironmentFile = [
