@@ -1,4 +1,4 @@
-# musicdiary
+# mediadiary
 
 A self-hosted diary for music, movies and TV shows. Replaces Last.fm and Trakt
 with a single binary and an SQLite file.
@@ -11,8 +11,8 @@ with a single binary and an SQLite file.
 ## Install
 
 - **Arch:** `packaging/arch`
-- **Nix:** `github:carnager/musicdiary`, with NixOS and Home Manager modules
-- **Other Linux:** [release binaries](https://github.com/carnager/musicdiary/releases)
+- **Nix:** `github:carnager/mediadiary`, with NixOS and Home Manager modules
+- **Other Linux:** [release binaries](https://github.com/carnager/mediadiary/releases)
 - **From source:** `go build -o musicdiary .`
 
 Details are in [docs/install.md](docs/install.md).
@@ -31,7 +31,7 @@ Set a password under **Settings**, then connect your players under **Devices**.
 The plugin needs Jellyfin 12.
 
 1. Add this repository under **Dashboard → Plugins → Manage Repositories**:
-   `https://github.com/carnager/musicdiary/releases/latest/download/jellyfin.json`
+   `https://github.com/carnager/mediadiary/releases/latest/download/jellyfin.json`
 2. Install **mediadiary** and restart Jellyfin.
 3. Open its settings and connect each user.
 

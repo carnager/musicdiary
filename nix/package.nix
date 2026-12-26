@@ -40,7 +40,7 @@ buildGoModule {
 
   meta = {
     description = "Self-hosted diary for music, movies and TV shows, compatible with ListenBrainz and Trakt clients";
-    homepage = "https://github.com/carnager/musicdiary";
+    homepage = "https://github.com/carnager/mediadiary";
     license = lib.licenses.mit;
     mainProgram = "musicdiary";
     platforms = lib.platforms.linux;

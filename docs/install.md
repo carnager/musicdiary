@@ -21,11 +21,11 @@ systemctl --user enable --now musicdiary
 ## Nix
 
 The flake provides the `musicdiary` package, an overlay, and modules for NixOS
-and Home Manager. Pin a release with `github:carnager/musicdiary/v1.4.0`:
+and Home Manager. Pin a release with `github:carnager/mediadiary/v1.4.0`:
 
 ```nix
 # flake.nix
-inputs.musicdiary.url = "github:carnager/musicdiary";
+inputs.musicdiary.url = "github:carnager/mediadiary";
 
 # NixOS: a system service as user `musicdiary`, data in /var/lib/musicdiary
 imports = [ inputs.musicdiary.nixosModules.default ];
@@ -61,7 +61,7 @@ Create a token for the system service with
 
 ## Release binaries
 
-Each [release](https://github.com/carnager/musicdiary/releases) includes static
+Each [release](https://github.com/carnager/mediadiary/releases) includes static
 `musicdiary` binaries for `x86_64` and `aarch64` Linux, along with systemd
 units and `musicdiary.conf`.
 

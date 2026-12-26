@@ -1,6 +1,6 @@
 [Unit]
 Description=musicdiary scrobble diary
-Documentation=https://github.com/carnager/musicdiary
+Documentation=https://github.com/carnager/mediadiary
 Wants=network-online.target
 After=network-online.target remote-fs.target
 

@@ -7,7 +7,7 @@ pkgver=r2.cb762e2
 pkgrel=1
 pkgdesc='Self-hosted listening and viewing diary with ListenBrainz support and Trakt imports'
 arch=('x86_64')
-url='https://github.com/carnager/musicdiary'
+url='https://github.com/carnager/mediadiary'
 license=('MIT')
 depends=('glibc')
 makedepends=('go>=2:1.27' 'git')
@@ -15,14 +15,14 @@ provides=('musicdiary')
 conflicts=('musicdiary')
 backup=('etc/musicdiary.conf')
 install=musicdiary.install
-source=("musicdiary::git+${MUSICDIARY_SRC:-https://github.com/carnager/musicdiary.git}"
+source=("musicdiary::git+${MUSICDIARY_SRC:-https://github.com/carnager/mediadiary.git}"
         'musicdiary.service'
         'musicdiary.user.service'
         'musicdiary.sysusers'
         'musicdiary.conf')
 sha256sums=('SKIP'
-            '3472b85123dc415004cc5f6b1dbedf2caa15c4f1988555c591c843be26501c4a'
-            'a5a9d36d45d3343f7d29eab061e8e89cbc6caf52a07d6bbe41c2dfcb5ab59e16'
+            '4c83030402b93c2f7ddd18614e8b761a26325e51b4fc4f133d4f5203e5906a5a'
+            'd0d359f27a847f6f5a86e75b5f3299d4a47c7753654cd0531b96102b72dfb687'
             '0279c909f59fbde8bfc60574a926269354ca60b91aa81288db6ea1063ba5349f'
             'd0294f96a3b57f3d96c35d1156bcd149806184db38ad98fa136d48d550156283')
 

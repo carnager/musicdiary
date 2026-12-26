@@ -39,7 +39,7 @@ plugin = {
     "versions": [
         {
             "version": f"{version}.0",
-            "changelog": f"See https://github.com/carnager/musicdiary/releases/tag/v{version}",
+            "changelog": f"See https://github.com/carnager/mediadiary/releases/tag/v{version}",
             "targetAbi": "12.0.0.0",
             "sourceUrl": f"{url}/{archive.name}",
             "checksum": hashlib.md5(archive.read_bytes()).hexdigest(),
