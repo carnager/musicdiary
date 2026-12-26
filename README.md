@@ -426,7 +426,7 @@ units and `musicdiary.conf`.
 ### Nix
 
 The flake provides the `musicdiary` package, an overlay, and modules for NixOS
-and Home Manager. Pin a release with `github:carnager/musicdiary/v1.3.0`:
+and Home Manager. Pin a release with `github:carnager/musicdiary/v1.4.0`:
 
 ```nix
 # flake.nix
