@@ -2,3 +2,6 @@ musicdiary
 /data/
 *.db
 *.db-*
+/jellyfin/**/bin/
+/jellyfin/**/obj/
+/jellyfin/dist/

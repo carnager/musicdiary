@@ -1,0 +1,16 @@
+<div id="mediadiaryPage" data-role="page" class="page type-interior pluginConfigurationPage" data-controller="__plugin/mediadiaryjs">
+    <div data-role="content">
+        <div class="content-primary">
+            <h1>mediadiary</h1>
+            <p>Logs what your users play in a mediadiary. Each user can log music, movies and TV shows, or both.</p>
+            <form class="diaryAddress">
+                <div class="inputContainer">
+                    <input is="emby-input" type="url" id="diaryUrl" label="Diary address" placeholder="https://diary.example.com" autocomplete="off" />
+                    <div class="fieldDescription">The address of the web interface, reachable from this server.</div>
+                </div>
+                <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
+            </form>
+            <div class="diaryUsers"></div>
+        </div>
+    </div>
+</div>

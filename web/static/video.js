@@ -364,6 +364,7 @@ async function pageDevices(view) {
     <div class="card">
       <h2>Pair a device</h2>
       <p>Set the Trakt API URL in Cinnamon to <code>${location.origin}/trakt</code><button class="icon-btn copy-inline" data-copy="${location.origin}/trakt" title="Copy" aria-label="Copy Trakt API URL">${raw(icons.copy)}</button>. Use a local client ID and a placeholder secret. Disconnect any existing Trakt account before switching servers.</p>
+      <p>For Jellyfin, install <a href="https://github.com/carnager/musicdiary#jellyfin" target="_blank" rel="noopener">the plugin</a>. Its settings page shows the code to enter here.</p>
       <p class="muted">Only enter a code from a device you control. It will be able to read and change the watch history and playback progress of <b>${ME.username}</b>.</p>
       <form id="pair"><label class="check"><input name="library" type="checkbox" checked>Allow library sync, including my username, watchlist, ratings, collection and statistics</label>
       <div class="row wrap"><input name="code" type="text" aria-label="Device code" placeholder="Device code" required maxlength="10" autocomplete="off"><button class="primary">Authorize</button></div></form>

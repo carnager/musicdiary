@@ -456,6 +456,35 @@ Point any client with a custom ListenBrainz URL (Navidrome, Jellyfin, Pano
 Scrobbler, Web Scrobbler, multi-scrobbler, mpdscribble, …) at
 `https://your-host/` and use a token from **Devices**.
 
+### Jellyfin
+
+A plugin for Jellyfin 12 logs music, movies and TV shows. Every Jellyfin user
+can log either or both, and both are off until you switch them on.
+
+1. In Jellyfin, open **Dashboard → Plugins → Manage Repositories** and add
+   `https://github.com/carnager/musicdiary/releases/latest/download/jellyfin.json`.
+2. Install **mediadiary** and restart Jellyfin.
+3. Open the plugin's settings and save the address of your diary. Jellyfin
+   needs to reach it.
+4. Switch on **Music** for a user and paste a token from **Music → Devices**.
+5. Switch on **Movies & TV**, select **Connect** and enter the code in the
+   diary under **Movies & TV → Devices**. The plugin does not need library
+   sync.
+
+The diary shows what is playing. A track counts after half its length or four
+minutes of listening, skipped parts excluded. A movie or episode counts when
+playback stops at 80% or later. Earlier stops save the position. All episodes
+in a file with several are logged. Trailers, audiobooks and other videos are
+ignored, and so is anything marked as played by hand.
+
+If the diary can't be reached, finished listens and watches wait on the
+Jellyfin server and are sent later with their original time.
+
+To build it yourself, install the .NET 10 SDK and run
+`python3 jellyfin/pack.py 0.0.1 http://your-host/path`. Serve the two files in
+`jellyfin/dist` from that address, and add `jellyfin.json` there as the
+repository. `dotnet test jellyfin/Tests` runs the tests.
+
 ### Relaying to ListenBrainz
 
 Under **Settings → Music**, enter your ListenBrainz user token

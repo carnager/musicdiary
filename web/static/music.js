@@ -1394,7 +1394,7 @@ async function pageMusicDevices(view) {
       <div class="page-sub">Players and scrobblers that send listens to your diary</div></div></div>
     <div class="card">
       <h2>Connect a scrobbler</h2>
-      <p>Works with any client that can submit to a custom ListenBrainz server (Navidrome, Jellyfin, Pano Scrobbler, Web Scrobbler, multi-scrobbler, mpdscribble). Use this URL and one of the tokens below.</p>
+      <p>Works with any client that can submit to a custom ListenBrainz server (Navidrome, Jellyfin, Pano Scrobbler, Web Scrobbler, multi-scrobbler, mpdscribble). Use this URL and one of the tokens below. For Jellyfin there is also <a href="https://github.com/carnager/musicdiary#jellyfin" target="_blank" rel="noopener">a plugin</a>.</p>
       <div class="row wrap"><code>${origin}/</code><button class="icon-btn" data-copy="${origin}/" title="Copy" aria-label="Copy server URL">${raw(icons.copy)}</button><span class="faint small">(some clients want <code>${origin}/1/</code> or <code>${origin}</code>)</span></div>
       <form class="row wrap device-form"><input name="name" type="text" aria-label="Name of the client" placeholder="Name, e.g. navidrome" required maxlength="80" autocomplete="off"><button class="primary">Create token</button></form>
     </div>
