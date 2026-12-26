@@ -17,6 +17,8 @@ import (
 
 type Module struct {
 	refresh            chan struct{}
+	names              chan int64
+	unnamed            map[string]time.Time
 	cache, sharedCache catalogCache
 	st                 *store.Store
 	tmdb               *tmdbClient
@@ -81,7 +83,7 @@ func New(st *store.Store, cacheDir string) (*Module, error) {
  ` + deviceSchema)
 		return err
 	})
-	return &Module{refresh: make(chan struct{}, 1), st: st, tmdb: newTMDB(cacheDir)}, err
+	return &Module{refresh: make(chan struct{}, 1), names: make(chan int64, 16), unnamed: map[string]time.Time{}, st: st, tmdb: newTMDB(cacheDir)}, err
 }
 
 type IDs struct {

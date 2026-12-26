@@ -216,7 +216,12 @@ type details struct {
 	Runtime    int          `json:"runtime,omitempty"`
 	Genres     []string     `json:"genres,omitempty"`
 	Episode    string       `json:"episode,omitempty"`
-	Aired      string       `json:"aired,omitempty"`
+	EpisodeID  int64        `json:"-"`
+	Season     int          `json:"-"`
+	Number     int          `json:"-"`
+	// EpisodeName is the part of Episode after the number.
+	EpisodeName string `json:"-"`
+	Aired       string `json:"aired,omitempty"`
 }
 
 func posterURL(path string) string {
@@ -386,6 +391,7 @@ func (c *tmdbClient) resolve(ctx context.Context, token string, m Media) (detail
 		}
 		if episode.Episode > 0 {
 			info.Episode = fmt.Sprintf("S%02dE%02d", episode.Season, episode.Episode)
+			info.EpisodeID, info.EpisodeName, info.Season, info.Number = episode.ID, episode.Name, episode.Season, episode.Episode
 			if episode.Name != "" {
 				info.Episode += " · " + episode.Name
 			}

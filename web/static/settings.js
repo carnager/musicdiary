@@ -354,7 +354,7 @@ async function settingsMetadata(s) {
   return {
     content: html`
       ${video ? html`${settingsCard('f-tmdb', html`TMDB <span class="badge ${s.tmdb_configured ? 'pub' : ''}">${s.tmdb_configured ? 'connected' : 'not connected'}</span>`,
-        'Posters, episode guides, release dates and running times for movies and shows. The server sends title searches and IDs to TMDB as people browse, and keeps a local copy.', html`
+        'Posters, episode guides, release dates and running times for movies and shows. The server sends title searches and IDs to TMDB as people browse, and in the background for watches without a name and for posters on public badges. It keeps a local copy.', html`
         <label class="field">API read access token or API key
           <input type="password" name="tmdb_token" autocomplete="off" maxlength="4096" required placeholder="${s.tmdb_configured ? 'Saved. Enter another to replace it.' : ''}">
           <span class="hint"><a class="link" href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">Get one from TMDB</a></span></label>`,

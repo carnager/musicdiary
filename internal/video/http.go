@@ -133,6 +133,7 @@ func (v *Module) add(w http.ResponseWriter, r *http.Request, uid int64) {
 		problem(w, err)
 		return
 	}
+	v.WakeNames(uid)
 	respond(w, 201, counts)
 }
 
@@ -182,6 +183,7 @@ func (v *Module) play(w http.ResponseWriter, r *http.Request, uid int64) {
 		problem(w, err)
 		return
 	}
+	v.WakeNames(uid)
 	respond(w, 201, struct {
 		Media
 		Action   string  `json:"action"`
@@ -299,5 +301,6 @@ func (v *Module) syncHistory(w http.ResponseWriter, r *http.Request, uid int64) 
 		respond(w, 200, map[string]any{"deleted": counts})
 		return
 	}
+	v.WakeNames(uid)
 	respond(w, 201, map[string]any{"added": counts})
 }

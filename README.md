@@ -226,9 +226,10 @@ has full access to the account, including device pairing.
   running time.
 - **Badges** builds live images of what you watch for websites and forum
   signatures. They need the public Movies & TV profile and show no more than
-  it does: titles, dates and totals. They never contact TMDB, so posters and
-  watch time appear once you have opened a title or a report. The live title
-  needs **Also show what I’m watching now**.
+  it does: titles, dates and totals. A visitor never triggers a request to
+  TMDB. The server saves the posters it needs in the background, and watch
+  time appears once you have opened a report. The live title needs **Also
+  show what I’m watching now**.
 
 #### Connect Cinnamon
 
@@ -348,6 +349,8 @@ title/year queries for entries without usable IDs. Imports work offline.
 The server caches title and season details for a day, searches and external
 ID lookups for seven days and artwork for thirty days under
 `<data>/images/tmdb`. Derived guides are cached in the database per account.
+Some players send only an ID with a watch. The server then looks up the name
+in the background and saves it with the entry.
 Opening the calendar only reads saved dates. Refreshing it sends lookups
 for tracked titles to TMDB. Enabling background calendar refresh allows
 these lookups even when your browser is closed. Cached guides are excluded

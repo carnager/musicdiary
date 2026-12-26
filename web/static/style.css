@@ -597,7 +597,7 @@ a.mcard:hover { border-color: var(--accent); background: var(--surface-2); color
 /* ---------- badges builder ---------- */
 .badge-layout { display: grid; grid-template-columns: 330px 1fr; gap: 20px; align-items: start; }
 .badge-layout > * { min-width: 0; }
-#b-kinds { overflow-x: auto; scrollbar-width: thin; }
+#b-kinds { overflow: auto hidden; scrollbar-width: none; padding-bottom: 1px; }
 #b-kinds a { flex: none; }
 .badge-controls { display: flex; flex-direction: column; gap: 14px; }
 .badge-stage {
@@ -625,7 +625,7 @@ a.mcard:hover { border-color: var(--accent); background: var(--surface-2); color
 .snippet-list { display: flex; flex-direction: column; gap: 10px; margin-top: 16px; }
 .snippet { display: flex; flex-direction: column; gap: 5px; }
 .snippet .row { gap: 8px; }
-.snippet code { flex: 1; display: block; padding: 8px 10px; font-size: 12px; overflow-x: auto; white-space: nowrap; word-break: normal; }
+.snippet code { flex: 1; display: block; padding: 8px 10px; font-size: 12px; overflow-x: auto; scrollbar-width: thin; white-space: nowrap; word-break: normal; }
 .badge-gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 16px; }
 .bgal-item {
   display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: var(--radius);

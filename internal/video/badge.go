@@ -11,6 +11,7 @@ import (
 // Shared is a title on a public badge. Art is a cached poster file or empty.
 type Shared struct {
 	Title, Detail, Art string
+	Kind               string // movie, episode or show
 	Plays              int
 	Date               string // calendar day of the watch, never its time
 }
@@ -32,7 +33,7 @@ func (v *Module) shared(ctx context.Context, uid int64) (*catalog, error) {
 
 func (v *Module) sharedTitle(ctx context.Context, provider *tmdbClient, t *title) Shared {
 	t = cmp.Or(t.series, t)
-	return Shared{Title: t.media.primary().label(), Art: provider.cachedPoster(ctx, t)}
+	return Shared{Title: t.media.primary().label(), Kind: t.kind, Art: provider.cachedPoster(ctx, t)}
 }
 
 // SharedStats sums up a period. kind selects the titles in Top: "show",
@@ -93,7 +94,7 @@ func (v *Module) SharedRecent(ctx context.Context, u *store.User, limit int) ([]
 	for _, row := range c.rows[:min(len(c.rows), limit)] {
 		item := v.sharedTitle(ctx, provider, row.title)
 		e := row.event()
-		item.Title, item.Detail = e.Title, e.Detail
+		item.Title, item.Detail, item.Kind = row.title.media.publicTitle(), e.Detail, e.Kind
 		item.Date = time.Unix(row.at, 0).In(loc).Format(time.DateOnly)
 		out = append(out, item)
 	}
@@ -106,5 +107,5 @@ func (v *Module) SharedLive(ctx context.Context, u *store.User) (*Shared, error)
 	if err != nil || item == nil {
 		return nil, err
 	}
-	return &Shared{Title: item.Title, Detail: item.Detail, Art: file}, nil
+	return &Shared{Title: item.Title, Detail: item.Detail, Kind: item.Kind, Art: file}, nil
 }

@@ -56,6 +56,7 @@ func (v *Module) currentWatch(ctx context.Context, uid int64, public bool) (*wat
 		return out, "", nil
 	}
 
+	out.Title = media.publicTitle()
 	// Only use playback metadata and cached provider responses for visitors.
 	provider := v.provider(uid)
 	provider.cacheOnly = true

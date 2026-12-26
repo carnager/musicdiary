@@ -102,6 +102,16 @@ func posterArt(t video.Shared, w, h int) image.Image {
 	return placeholderArt("video", 0, t.Title, w, h)
 }
 
+func watchDetail(t video.Shared) string {
+	if t.Detail != "" {
+		return t.Detail
+	}
+	if t.Kind == "episode" {
+		return "Episode"
+	}
+	return "Movie"
+}
+
 // Public dates are calendar days. The time of a watch stays private.
 func badgeDay(date string, now time.Time) string {
 	switch date {
@@ -141,10 +151,7 @@ func (s *Server) watchingBadge(ctx context.Context, u *store.User, b badgeSpec) 
 	if item == nil {
 		item = &video.Shared{Title: "musicdiary"}
 	} else {
-		d.Track, d.Artist = item.Title, item.Detail
-		if d.Artist == "" {
-			d.Artist = "Movie"
-		}
+		d.Track, d.Artist = item.Title, watchDetail(*item)
 		d.Status = "NOW WATCHING"
 		if !live {
 			d.Status = "LAST WATCHED · " + strings.ToUpper(badgeDay(item.Date, time.Now().In(s.st.UserLocation(u.ID))))
@@ -169,10 +176,7 @@ func (s *Server) recentWatchBadge(ctx context.Context, u *store.User, b badgeSpe
 	now := time.Now().In(s.st.UserLocation(u.ID))
 	rows := make([]recentRow, len(items))
 	for i, item := range items {
-		rows[i] = recentRow{Track: item.Title, Artist: item.Detail, Time: badgeDay(item.Date, now), Art: posterArt(item, 32, 32)}
-		if rows[i].Artist == "" {
-			rows[i].Artist = "Movie"
-		}
+		rows[i] = recentRow{Track: item.Title, Artist: watchDetail(item), Time: badgeDay(item.Date, now), Art: posterArt(item, 32, 32)}
 	}
 	if live != nil {
 		rows[0].Time, rows[0].Live = "now", true

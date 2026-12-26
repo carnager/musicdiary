@@ -138,6 +138,12 @@ func TestVideoBadges(t *testing.T) {
 		t.Fatal("poster missing", r>>8, g>>8)
 	}
 
+	// Players may send nothing but an ID. It stays off the badge.
+	diaryRequest(t, s, "POST", "/api/video/history", `[{"episode":{"ids":{"imdb":"tt555"}},"watched_at":"2025-02-03T10:00:00Z"}]`, "", 201)
+	if got := get("recent.svg"); !strings.Contains(got, ">Unknown episode<") || !strings.Contains(got, ">Episode<") || strings.Contains(got, "tt555") {
+		t.Fatal(got)
+	}
+
 	// Live playback has its own opt-in.
 	token := videoDevice(t, s, false)
 	diaryRequest(t, s, "POST", "/trakt/scrobble/start", `{"movie":{"title":"Live film"},"progress":30}`, token, 201)

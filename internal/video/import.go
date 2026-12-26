@@ -105,6 +105,7 @@ func (v *Module) importFile(w http.ResponseWriter, r *http.Request, uid int64) {
 		problem(w, err)
 		return
 	}
+	v.WakeNames(uid)
 	respond(w, 201, counts)
 }
 

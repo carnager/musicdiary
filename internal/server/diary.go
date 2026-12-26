@@ -20,6 +20,7 @@ func (s *Server) Enabled(name string) bool { return s.feeds[name] != nil }
 func (s *Server) StartModuleWorkers(ctx context.Context) {
 	if s.video != nil {
 		go s.video.RunCalendar(ctx)
+		go s.video.RunNames(ctx)
 	}
 }
 

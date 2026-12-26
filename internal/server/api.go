@@ -1499,6 +1499,9 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	s.enr.Wake()
 	s.rel.Wake()
+	if s.video != nil && (u.IsAdmin && body["tmdb_token"] != nil || body["video_public"] != nil) {
+		s.video.WakeNames(0)
+	}
 	s.handleSettings(w, r)
 }
 
