@@ -39,7 +39,7 @@ buildGoModule {
   '';
 
   meta = {
-    description = "Self-hosted ListenBrainz-compatible scrobble diary with statistics and a web UI";
+    description = "Self-hosted diary for music, movies and TV shows, compatible with ListenBrainz and Trakt clients";
     homepage = "https://github.com/carnager/musicdiary";
     license = lib.licenses.mit;
     mainProgram = "musicdiary";

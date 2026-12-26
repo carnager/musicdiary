@@ -1,5 +1,5 @@
 {
-  description = "musicdiary: a self-hosted ListenBrainz-compatible scrobble diary";
+  description = "musicdiary: a self-hosted diary for music, movies and TV shows";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 

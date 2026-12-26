@@ -1,15 +1,38 @@
 # musicdiary
 
-A self-hosted, single-binary replacement for Last.fm: a ListenBrainz-compatible
-scrobble server with weekly/monthly/yearly statistics, discovery analysis,
-loved tracks and a web interface. Metadata and artwork come from MusicBrainz,
-the Cover Art Archive, Deezer, fanart.tv and Wikipedia.
+A self-hosted diary of the music you hear and the movies and shows you watch.
+It takes the place of Last.fm and Trakt, runs as a single binary and keeps
+everything in one SQLite file.
+
+- **Music:** takes scrobbles from any player that supports a custom
+  ListenBrainz server and can pass them on to ListenBrainz. Imports from
+  Last.fm and ListenBrainz.
+- **Movies & TV:** tracks watches, progress in each show, a watchlist, ratings,
+  a collection and a release calendar. Imports Trakt exports and accepts players
+  that speak the Trakt API.
+- **[Journal](#diary-modules):** one page per day with everything you heard and
+  watched.
+- **Reports and badges:** statistics for a week, month or year, summary cards,
+  and live images for websites and forums.
+- **[Jellyfin plugin](#jellyfin)** for music, movies and TV shows.
+- **Editing in bulk, scheduled backups, several users** and optional public
+  profiles.
+
+Metadata and artwork come from MusicBrainz, the Cover Art Archive, Deezer,
+fanart.tv, Wikipedia and TMDB.
+
+## Install
+
+Pick one: the [Arch package](#arch-linux), the [Nix flake](#nix) with modules
+for NixOS and Home Manager, or a [release binary](#release-binaries). With Go you
+can also build it yourself.
 
 ## Run
 
 ```sh
 go build -o musicdiary .
 ./musicdiary                      # http://localhost:8420, data in ~/.local/share/musicdiary
+./musicdiary -modules music,video # with Movies & TV
 ./musicdiary -listen :8420 -data /var/lib/musicdiary -tz Europe/Berlin
 ```
 
