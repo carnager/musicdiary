@@ -358,17 +358,124 @@ function openModal(title, body, { wide = false } = {}) {
   return { el: bg, close };
 }
 
-function metadataLanguage(provider, value, defaultLabel) {
-  const wiki = provider === 'Wikipedia';
-  const name = provider.toLowerCase() + '_language';
-  const choices = ['en-US','en-GB','de-DE','es-ES','es-MX','fr-FR','it-IT','nl-NL','pl-PL','pt-BR','pt-PT','sv-SE','da-DK','fi-FI','no-NO','cs-CZ','tr-TR','uk-UA','ru-RU','ar-SA','he-IL','ja-JP','zh-CN','zh-TW','ko-KR','hi-IN'];
-  const codes = new Set(choices.map(code => wiki ? code.split('-')[0] : code));
+function settingsPicker(name, label, value, hint) {
+  return html`<div class="settings-picker">
+    <label class="field" for="${name}-input">${label}</label>
+    <div class="picker-control">
+      <input type="hidden" name="${name}" value="${value}">
+      <input type="text" id="${name}-input" role="combobox" aria-expanded="false" aria-autocomplete="list"
+        aria-controls="${name}-options" aria-describedby="${name}-hint" autocomplete="off" spellcheck="false">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+      <div id="${name}-options" class="picker-menu" role="listbox" aria-label="${label}" hidden></div>
+    </div>
+    <span class="hint" id="${name}-hint">${hint}</span>
+  </div>`;
+}
+
+function pickerChoices(name, value, wikiDefault) {
+  if (name === 'timezone') {
+    let zones = [];
+    try { zones = Intl.supportedValuesOf('timeZone'); } catch { }
+    return [...new Set([...zones, 'UTC', value].filter(Boolean))].sort().map(zone => [zone, zone]);
+  }
+  const tmdb = name === 'tmdb_language';
+  const locales = ['en-US','en-GB','de-DE','es-ES','es-MX','fr-FR','it-IT','nl-NL','pl-PL','pt-BR','pt-PT','sv-SE','da-DK','fi-FI','no-NO','cs-CZ','tr-TR','uk-UA','ru-RU','ar-SA','he-IL','ja-JP','zh-CN','zh-TW','ko-KR','hi-IN'];
+  const codes = new Set(locales.map(code => tmdb ? code : code.split('-')[0]));
+  if (value) codes.add(value);
   const names = new Intl.DisplayNames(['en'], {type: 'language'});
-  return html`<label class="field">${provider} language
-    <span class="hint">${wiki ? 'Artist biographies, e.g. de' : 'Titles, descriptions and artwork, e.g. de-DE'}</span>
-    <input name="${name}" list="${name}-options" value="${value}" placeholder="${defaultLabel}" maxlength="${wiki ? 12 : 5}" autocomplete="off" spellcheck="false">
-    <datalist id="${name}-options">${[...codes].map(code => html`<option value="${code}">${names.of(code)}</option>`)}</datalist>
-  </label>`;
+  const display = code => {
+    try { return names.of(code) || code; } catch { return code; }
+  };
+  const choices = [...codes].map(code => [code, display(code)]).sort((a,b) => a[1].localeCompare(b[1], 'en'));
+  if (name === 'wikipedia_language') choices.unshift(['', 'Server default · ' + display(wikiDefault || 'en')]);
+  if (tmdb) choices.unshift(['', 'Default · English (US)']);
+  return choices;
+}
+
+// The visible field searches labels and codes. Submit only the provider code,
+// including codes entered by hand for languages outside the suggested list.
+function bindSettingsPicker(root, wikiDefault) {
+  const field = $('input[type=hidden]', root);
+  const input = $('[role=combobox]', root);
+  const menu = $('[role=listbox]', root);
+  const choices = pickerChoices(field.name, field.value, wikiDefault);
+  const labels = new Map(choices);
+  const norm = s => s.trim().toLowerCase().replaceAll('_', ' ');
+  let matches, active, original = field.value;
+  const showValue = () => { input.value = labels.get(field.value) ?? field.value; };
+  showValue();
+
+  function highlight(index) {
+    menu.children[active]?.classList.remove('active');
+    active = index;
+    const option = menu.children[active];
+    if (!option) { input.removeAttribute('aria-activedescendant'); return; }
+    option.classList.add('active');
+    input.setAttribute('aria-activedescendant', option.id);
+    if (option.offsetTop < menu.scrollTop) menu.scrollTop = option.offsetTop - 4;
+    if (option.offsetTop + option.offsetHeight > menu.scrollTop + menu.clientHeight)
+      menu.scrollTop = option.offsetTop + option.offsetHeight - menu.clientHeight + 4;
+  }
+  function open(filter = '') {
+    matches = choices.filter(([code, label]) => norm(label).includes(filter) || norm(code).includes(filter));
+    const rect = input.getBoundingClientRect();
+    const above = rect.top - $('.top').getBoundingClientRect().bottom;
+    const below = (window.visualViewport?.height || innerHeight) - rect.bottom;
+    const up = below < 225 && above > below;
+    menu.classList.toggle('above', up);
+    menu.style.maxHeight = Math.min(224, Math.max(90, (up ? above : below) - 12)) + 'px';
+    menu.innerHTML = matches.length ? val(matches.map(([code, label], i) => html`<div role="option" id="${menu.id}-${i}" data-code="${code}"
+      aria-selected="${String(code === field.value)}"><span>${label}</span>${code && code !== label ? html`<small>${code}</small>` : ''}</div>`)) :
+      html`<div class="picker-note">${field.name === 'timezone' ? 'Use the entered time zone' : 'Use the entered language code'} · ${input.value}</div>`.s;
+    menu.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+    menu.scrollTop = 0;
+    highlight(matches.findIndex(([code]) => code === field.value));
+  }
+  function close(code = field.value) {
+    field.value = original = code;
+    showValue();
+    menu.hidden = true;
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+  }
+  input.onfocus = () => input.select();
+  input.onclick = () => {
+    if (menu.hidden) {
+      input.placeholder = field.name === 'timezone' ? 'Find a time zone…' : 'Language or code…';
+      input.value = '';
+      open();
+    } else close();
+  };
+  input.oninput = () => {
+    const term = norm(input.value);
+    const exact = choices.find(([code, label]) => norm(code) === term || norm(label) === term);
+    field.value = exact ? exact[0] : input.value.trim();
+    open(term);
+  };
+  input.onblur = () => close();
+  input.onkeydown = e => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (menu.hidden) open();
+      else if (matches.length) {
+        const next = e.key === 'ArrowDown' ? active + 1 : active - 1;
+        highlight(Math.max(0, Math.min(next, matches.length - 1)));
+      }
+    } else if (!menu.hidden && ['Enter', 'Escape'].includes(e.key)) {
+      e.preventDefault();
+      close(e.key === 'Escape' ? original : matches[active]?.[0] ?? field.value);
+      input.select();
+    }
+  };
+  menu.onmousedown = e => e.preventDefault();
+  menu.onclick = e => {
+    const option = e.target.closest('[role=option]');
+    if (option) {
+      close(option.dataset.code);
+      input.select();
+    }
+  };
 }
 
 async function pageSettings(view) {
@@ -377,12 +484,15 @@ async function pageSettings(view) {
   if (ME?.is_admin) reqs.push(music && api('/api/enrich'), api('/api/users'));
   const [s, videoPrefs, tokens, rel, enr, usersRes] = await Promise.all(reqs);
   const origin = location.origin;
-  let zones = [];
-  try { zones = Intl.supportedValuesOf('timeZone'); } catch { }
   const c = enr?.counts;
   const pubURL = `${origin}/u/${encodeURIComponent(s.username || ME.username)}`;
   const videoURL = pubURL + '/video';
   const usersList = usersRes?.users || [];
+  const shareLink = (url, title) => html`<div class="row wrap profile-link">
+    <a class="small" href="${url}" target="_blank" rel="noopener">${url}</a>
+    <button type="button" class="icon-btn" data-copy="${url}" title="Copy ${title} link" aria-label="Copy ${title} link">${raw(icons.copy)}</button>
+    ${url === pubURL ? html`<a class="btn small" href="/badges">Badges &amp; signatures</a>` : ''}
+  </div>`;
 
   view.innerHTML = html`
     <div class="page-head"><div><h1 class="page-title">Settings</h1></div></div>
@@ -393,17 +503,23 @@ async function pageSettings(view) {
           <select name="home_module">${availableModules().map(m => html`<option value="${m.id}" ${m.id === s.home_module ? raw('selected') : ''}>${m.label}</option>`)}</select>
         </label>` : ''}
         <label class="field">Username<input type="text" name="username" value="${s.username || ME.username}"></label>
-        <label class="field">Time zone <span class="hint">for diary dates and reports</span><input type="text" name="timezone" list="tz" value="${s.timezone || ME.timezone}" placeholder="Europe/Berlin"></label>
-        <datalist id="tz">${zones.map((z) => html`<option value="${z}">`)}</datalist>
-        ${music ? metadataLanguage('Wikipedia', s.wikipedia_language, 'Server default (' + (s.wikipedia_default || 'en') + ')') : ''}
-        ${hasModule('video') ? metadataLanguage('TMDB', s.tmdb_language, 'English (en-US)') : ''}
-        <label class="check" ${music ? '' : raw('hidden')}><input type="checkbox" name="public" ${s.public === '1' ? raw('checked') : ''}> Anyone with your public link can view your music history</label>
-        ${music && s.public === '1' ? html`<div class="row wrap"><span class="faint small">Public link:</span><code>${pubURL}</code><button type="button" class="icon-btn" data-copy="${pubURL}" title="Copy">${raw(icons.copy)}</button><a class="btn small" href="/badges">Badges &amp; signatures</a></div>` : ''}
-        ${hasModule('video') ? html`<label class="check"><input type="checkbox" name="video_public" ${s.video_public === '1' ? raw('checked') : ''}> Anyone can view my Movies &amp; TV watch history</label>
-          <div class="muted small">Shares watched movies, episodes, dates and totals. Lists, ratings and resume points stay private.</div>
-          ${s.video_public === '1' ? html`<div class="row wrap"><a class="small" href="${videoURL}" target="_blank" rel="noopener" style="overflow-wrap:anywhere">${videoURL}</a>
-            <button type="button" class="icon-btn" data-copy="${videoURL}" title="Copy Movies &amp; TV link" aria-label="Copy Movies &amp; TV link">${raw(icons.copy)}</button></div>` : ''}
-          ${!s.password_set && !s.multi_user ? html`<strong class="small">Set a password before sharing. Anyone who can reach this server currently has full account access.</strong>` : ''}` : ''}
+        ${settingsPicker('timezone', 'Time zone', s.timezone || ME.timezone, 'Used for diary dates and reports')}
+        <div class="form-grid language-fields">
+          ${music ? settingsPicker('wikipedia_language', 'Wikipedia language', s.wikipedia_language, 'Artist biographies') : ''}
+          ${hasModule('video') ? settingsPicker('tmdb_language', 'TMDB language', s.tmdb_language, 'Titles, descriptions and artwork') : ''}
+        </div>
+        <h3 class="sharing-heading">Public profiles</h3>
+        ${music ? html`<div>
+          <label class="check"><input type="checkbox" name="public" ${s.public === '1' ? raw('checked') : ''}> Share my music history</label>
+          ${s.public === '1' ? shareLink(pubURL, 'music') : ''}
+        </div>` : ''}
+        ${hasModule('video') ? html`<div>
+          <label class="check"><input type="checkbox" name="video_public" ${s.video_public === '1' ? raw('checked') : ''}> Share my Movies &amp; TV history</label>
+          <div class="hint sharing-hint">Anyone can see watched titles, dates and totals. Lists, ratings and resume points stay private.</div>
+          <label class="check share-live" ${s.video_public === '1' ? '' : raw('hidden')}><input name="video_public_live" type="checkbox" ${s.video_public_live === '1' ? raw('checked') : ''}> Also show what I’m watching now</label>
+          ${s.video_public === '1' ? shareLink(videoURL, 'Movies & TV') : ''}
+        </div>` : ''}
+        ${!s.password_set && !s.multi_user ? html`<strong class="small">Set a password before sharing. Anyone who can reach this server currently has full account access.</strong>` : ''}
         <div><button class="primary">Save</button></div>
       </form>
       <form class="card" id="f-pw" style="display:flex;flex-direction:column;gap:14px">
@@ -476,7 +592,7 @@ async function pageSettings(view) {
       <form class="card" id="f-meta" style="display:flex;flex-direction:column;gap:14px">
         <h3>Metadata &amp; artwork <span class="badge admin">server</span></h3>
         <div class="muted small">Artist and album data comes from MusicBrainz, artwork from the Cover Art Archive, fanart.tv and Deezer, biographies from Wikipedia. Shared across all users.</div>
-        <label class="field">Default Wikipedia language <span class="hint">for public profiles and users without a preference</span><input type="text" name="wiki_lang" value="${s.wiki_lang || 'en'}" maxlength="12"></label>
+        ${settingsPicker('wiki_lang', 'Default Wikipedia language', s.wiki_lang || 'en', 'For public profiles and users without a preference')}
         <label class="field">fanart.tv API key <span class="hint">optional, for artist photos and backgrounds (<a href="https://fanart.tv/get-an-api-key/" target="_blank" rel="noopener">get one</a>)</span><input type="text" name="fanart_key" value="${s.fanart_key || ''}" autocomplete="off"></label>
         <label class="field">Last.fm API key <span class="hint">needed for Last.fm imports (<a href="https://www.last.fm/api/account/create" target="_blank" rel="noopener">create one</a>)</span><input type="text" name="lastfm_key" value="${s.lastfm_key || ''}" autocomplete="off"></label>
         <label class="check"><input type="checkbox" name="enrich" ${s.enrich_disabled === '1' ? '' : raw('checked')}> Fetch metadata in the background</label>
@@ -527,14 +643,23 @@ curl "${origin}/api/stats/top/artists?period=month&limit=10" -H "Authorization: 
         <a class="btn" href="/api/export?format=csv">Download CSV</a>
       </div>
     </section>` : ''}`.s;
+  for (const root of $$('.settings-picker', view)) bindSettingsPicker(root, s.wikipedia_default);
   const save = async (body) => {
     try { await api('/api/settings', { method: 'PUT', body }); toast('Saved'); await refreshMe(); return true; }
     catch (err) { toast(err.message, true); return false; }
   };
+  const videoPublic = $('[name=video_public]', view);
+  if (videoPublic) videoPublic.onchange = () => {
+    $('.share-live', view).hidden = !videoPublic.checked;
+    if (!videoPublic.checked) $('[name=video_public_live]', view).checked = false;
+  };
   $('#f-general', view).addEventListener('submit', async (e) => {
     e.preventDefault(); const f = new FormData(e.target);
     const values = { username: f.get('username'), timezone: f.get('timezone') };
-    if (hasModule('video')) values.video_public = f.has('video_public') ? '1' : '0';
+    if (videoPublic) {
+      values.video_public = f.has('video_public') ? '1' : '0';
+      values.video_public_live = f.has('video_public_live') ? '1' : '0';
+    }
     if (music) values.public = f.has('public') ? '1' : '0';
     for (const field of ['wikipedia_language', 'tmdb_language']) {
       if (f.has(field)) values[field] = f.get(field).trim();
@@ -793,7 +918,11 @@ async function render() {
   activeModule = owner || modules.find(m => m.id === q.get('module')) || preferred;
   updateChrome(path);
   updateNavLinks(path);
-  if (userChanged || previous !== activeModule) pollNowPlaying();
+  if (userChanged || previous !== activeModule) {
+    playback = null;
+    renderNowPlaying();
+    pollNowPlaying();
+  }
 
   if (!VIEW_USER && path === '/login' && ME?.authenticated) {
     navigate('/', true);
@@ -895,9 +1024,41 @@ async function refreshMe() {
   updateChrome(um ? (um[2] || '/') : rawPath);
 }
 
+// Only the latest request for the current diary may update the live slots.
+let playback = null, playbackRequest = 0;
+async function pollNowPlaying() {
+  const request = ++playbackRequest;
+  let next = null;
+  try {
+    if (ME?.can_read && activeModule === musicModule) next = (await dapi('/api/now-playing')).playing;
+    if (ME?.can_read && activeModule?.id === 'video') next = await fetchNowWatching();
+  } catch { /* Offline or signed out. Clear stale activity. */ }
+  if (request !== playbackRequest) return;
+  const previous = playback;
+  if (previous === next || (previous && next &&
+      Object.keys({...previous, ...next}).every(key => previous[key] === next[key]))) return;
+  playback = next;
+  renderNowPlaying();
+  if (next?.metadata && next.metadata !== previous?.metadata) enrichNowWatching(next.metadata);
+  if (activeModule === videoModule && location.pathname === '/video' &&
+      previous?.id !== next?.id && $('.video-home-head') && !$('.home-log[open]')) {
+    // Reconcile Continue watching and Recently watched after playback changes.
+    if (previous || $('.video-feature')?.dataset.titleId !== String(next?.id)) render();
+  }
+}
+
+function renderNowPlaying() {
+  const side = $('#side-np');
+  const slot = $('#np-slot');
+  if (activeModule?.id === 'video') renderNowWatching(playback, side, slot);
+  else renderMusicPlaying(playback, side, slot);
+}
+
 (async function boot() {
   setupMusicSearch();
   setupLibrarySearch();
   await render();
-  setInterval(() => { if (!document.hidden && ME?.can_read) pollNowPlaying(); }, 30000);
+  const refresh = () => { if (!document.hidden && ME?.can_read) pollNowPlaying(); };
+  document.addEventListener('visibilitychange', refresh);
+  setInterval(refresh, 15000);
 })();

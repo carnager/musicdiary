@@ -199,11 +199,11 @@ function videoFeature(e, label) {
     </div></section>`;
   return html`<section class="video-feature" ${e.series ? raw('data-series') : ''} data-title-source="${e.source}" data-title-id="${e.id}" ${coverStyle(e.title)}>
     <div class="feature-copy">
-      <div class="feature-label">${label}</div>
+      <div class="feature-label" data-label="${label}">${label}</div>
       <h2 class="tile-title">${e.title}</h2>
       <div class="tile-detail">${videoLabel(e)}</div>
       <p class="feature-overview"></p>
-      ${e.progress != null ? html`<div class="row feature-progress"><span class="progress"><i style="width:${e.progress}%"></i></span>${Math.round(e.progress)}%</div>` : ''}
+      ${e.progress != null ? html`<div class="row feature-progress"><span class="progress"><i style="width:${e.progress}%"></i></span><span class="feature-percent">${Math.round(e.progress)}%</span></div>` : ''}
       <a class="btn feature-open" href="${cardURL(e)}">View details</a>
     </div></section>`;
 }
@@ -225,6 +225,7 @@ async function pageVideoHome(view) {
       <h1 class="page-title">Movies &amp; TV</h1>
       <button class="primary" data-log>${raw(icons.plus)} Log a watch</button>
     </div>
+    <div id="np-slot"></div>
     ${watchForm()}
     ${videoFeature(feature, first?.[1])}
     ${sections.map(([key, label, link]) => videoShelf(key, label, data[key].filter(e => e !== feature), link))}`.s;
@@ -622,4 +623,58 @@ function setupLibrarySearch() {
       form.elements.q.select();
     }
   });
+}
+
+async function fetchNowWatching() {
+  const shared = activeModule === publicVideoModule;
+  const url = (shared ? '/api/video/public/' + encodeURIComponent(VIEW_USER) : '/api/video') + '/now-watching';
+  const item = await api(url);
+  if (!item) return null;
+  if (shared) {
+    if (item.image) item.image = url + '/poster';
+  } else if (ME.tmdb_configured) {
+    // Resolve ID-only scrobbles once per title, without delaying the live indicator.
+    const previous = playback?.id === item.id && playback.language === ME.tmdb_language ? playback : null;
+    item.language = ME.tmdb_language;
+    item.metadata = previous?.metadata || api('/api/video/tmdb/progress/' + item.id).catch(() => null);
+    if (previous) Object.assign(item, {title: previous.title, detail: previous.detail, image: previous.image});
+  }
+  return item;
+}
+
+async function enrichNowWatching(metadata) {
+  const d = await metadata;
+  if (!d || playback?.metadata !== metadata) return;
+  playback.title = tmdbLabel(playback.title, d);
+  playback.detail = d.episode || playback.detail;
+  playback.image = d.image;
+  renderNowPlaying();
+}
+
+function renderNowWatching(item, side, slot) {
+  const hero = $('.video-feature[data-title-source="progress"]');
+  const featured = hero && String(item?.id) === hero.dataset.titleId;
+  if (hero) {
+    const label = $('.feature-label', hero);
+    label.textContent = featured ? 'Now watching' : label.dataset.label;
+    label.classList.toggle('watching-live', !!featured);
+    if (featured) {
+      $('.feature-progress i', hero).style.width = item.progress + '%';
+      $('.feature-percent', hero).textContent = Math.round(item.progress) + '%';
+    }
+  }
+  const card = compact => {
+    if (!item) return '';
+    const cls = (compact ? 'side-np' : 'np') + ' watching';
+    const contents = html`${item.image ? html`<img src="${item.image}" alt="">` : diaryIcon(item.kind)}
+      <div class="watching-copy"><div class="watching-live">Now watching</div>
+        <div class="${compact ? 't' : 'title'}">${item.title}</div>
+        <div class="muted small">${videoLabel(item)}</div>
+        ${item.progress != null ? html`<div class="progress" title="${Math.round(item.progress)}% last reported"><i style="width:${item.progress}%"></i></div>` : ''}
+      </div>`;
+    return item.id ? html`<a class="${cls}" href="${titleURL('progress/' + item.id)}">${contents}</a>`.s
+      : html`<div class="${cls}">${contents}</div>`.s;
+  };
+  side.innerHTML = card(true);
+  if (slot) slot.innerHTML = featured ? '' : card(false);
 }

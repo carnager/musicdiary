@@ -51,6 +51,7 @@ async function pagePublicVideo(view, q, tab) {
       <div class="page-sub">Public viewing diary</div></div>
       ${ME.authenticated ? html`<a href="/" class="btn small">Back to my diary</a>` : ''}
     </div>
+    <div id="np-slot"></div>
     <div class="stats cols-4">
       ${statCard('Movies', fmt(data.movies))}${statCard('TV shows', fmt(data.shows))}
       ${statCard('Episodes', fmt(data.episodes))}${statCard('Total plays', fmt(data.watches))}

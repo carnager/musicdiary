@@ -1,6 +1,7 @@
 package video
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"errors"
@@ -152,6 +153,8 @@ func (v *Module) exchange(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, map[string]any{"access_token": access, "refresh_token": next, "created_at": now, "expires_in": lifetime, "token_type": "bearer"})
 }
 
+type deviceIDKey struct{}
+
 func (v *Module) bearer(h diary.Handler) http.HandlerFunc        { return v.deviceAuth(h, false) }
 func (v *Module) libraryBearer(h diary.Handler) http.HandlerFunc { return v.deviceAuth(h, true) }
 func (v *Module) deviceAuth(h diary.Handler, library bool) http.HandlerFunc {
@@ -161,9 +164,9 @@ func (v *Module) deviceAuth(h diary.Handler, library bool) http.HandlerFunc {
 			fail(w, 401, "Video token required")
 			return
 		}
-		var uid int64
+		var uid, deviceID int64
 		var granted bool
-		err := v.st.DB().QueryRowContext(r.Context(), "SELECT user_id,id IN (SELECT device_id FROM video_library_grants) FROM video_devices WHERE access=? AND expires_at>?", digest(tok), time.Now().Unix()).Scan(&uid, &granted)
+		err := v.st.DB().QueryRowContext(r.Context(), "SELECT user_id,id,id IN (SELECT device_id FROM video_library_grants) FROM video_devices WHERE access=? AND expires_at>?", digest(tok), time.Now().Unix()).Scan(&uid, &deviceID, &granted)
 		if errors.Is(err, sql.ErrNoRows) {
 			fail(w, 401, "Invalid or expired token")
 			return
@@ -176,7 +179,7 @@ func (v *Module) deviceAuth(h diary.Handler, library bool) http.HandlerFunc {
 			fail(w, 403, "Pair again with library access enabled")
 			return
 		}
-		h(w, r, uid)
+		h(w, r.WithContext(context.WithValue(r.Context(), deviceIDKey{}, deviceID)), uid)
 	}
 }
 

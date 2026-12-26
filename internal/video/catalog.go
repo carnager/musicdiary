@@ -392,7 +392,7 @@ func (v *Module) finish(w http.ResponseWriter, r *http.Request, uid int64) {
 		if t.kind == "show" {
 			return invalid
 		}
-		if err := c.complete(tx, uid, t, t.media, 0); err != nil {
+		if err := c.complete(tx, uid, t, t.media); err != nil {
 			return err
 		}
 		if r.URL.Query().Get("link") == "1" {
@@ -420,9 +420,9 @@ func (t *title) watchedAt(at int64, except *record) bool {
 	return false
 }
 
-func (c *catalog) complete(tx *sql.Tx, uid int64, t *title, m Media, window int64) error {
+func (c *catalog) complete(tx *sql.Tx, uid int64, t *title, m Media) error {
 	at := time.Now().Unix()
-	if t != nil && len(t.history) > 0 && t.history[0].at >= at-window {
+	if t != nil && len(t.history) > 0 && t.history[0].at >= at {
 		return duplicate
 	}
 	counts := map[string]int64{}

@@ -27,6 +27,14 @@ func New(st *store.Store, cacheDir string) (*Module, error) {
  CREATE TABLE IF NOT EXISTS video_public (
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE
  );
+ CREATE TABLE IF NOT EXISTS video_public_live (
+  user_id INTEGER PRIMARY KEY REFERENCES video_public(user_id) ON DELETE CASCADE
+ );
+ CREATE TABLE IF NOT EXISTS video_watching (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  device_id INTEGER NOT NULL REFERENCES video_devices(id) ON DELETE CASCADE,
+  progress_id INTEGER NOT NULL REFERENCES video_progress(id) ON DELETE CASCADE
+ );
  CREATE TABLE IF NOT EXISTS video_preferences (
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   auto_calendar INTEGER NOT NULL, auto_watchlist INTEGER NOT NULL
@@ -50,6 +58,10 @@ func New(st *store.Store, cacheDir string) (*Module, error) {
   UNIQUE(user_id, media_key, watched_at)
  );
  CREATE INDEX IF NOT EXISTS video_time ON video_history(user_id,watched_at,id);
+ CREATE TABLE IF NOT EXISTS video_completion_state (
+  history_id INTEGER PRIMARY KEY REFERENCES video_history(id) ON DELETE CASCADE,
+  last_stop INTEGER NOT NULL, restarted_at INTEGER NOT NULL DEFAULT 0
+ );
  CREATE TABLE IF NOT EXISTS video_progress (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -241,13 +253,51 @@ func (v *Module) history(ctx context.Context, q diary.Query, kind string, offset
 
 var duplicate = errors.New("already scrobbled")
 
+const completionPercent = 80
+
+// Players may send a stop on every progress update through the credits.
+// Keep the most recent report separate from the actual watch timestamp.
+// Keying by history row covers all the title's aliases and all paired devices.
+func (t *title) completionRetry(tx *sql.Tx, action string, progress float64, now int64) (bool, error) {
+	if t == nil || len(t.history) == 0 || action == "pause" || (action == "start" && progress >= completionPercent) {
+		return false, nil
+	}
+	watch := t.history[0]
+	var last, restart int64
+	err := tx.QueryRow("SELECT last_stop,restarted_at FROM video_completion_state WHERE history_id=?", watch.id).Scan(&last, &restart)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	last = max(last, watch.at)
+	if now-last > int64(10*time.Minute/time.Second) {
+		return false, nil
+	}
+	if action == "start" {
+		// Remember the first start below the completion threshold, even if
+		// later heartbeats report a position near the end of the title.
+		if restart == 0 {
+			_, err = tx.Exec(`INSERT INTO video_completion_state(history_id,last_stop,restarted_at) VALUES(?,?,?)
+ ON CONFLICT(history_id) DO UPDATE SET restarted_at=excluded.restarted_at`, watch.id, last, now)
+			return false, err
+		}
+		return false, nil
+	}
+	if restart != 0 && now-restart > 30 {
+		return false, nil
+	}
+	_, err = tx.Exec(`INSERT INTO video_completion_state(history_id,last_stop) VALUES(?,?)
+ ON CONFLICT(history_id) DO UPDATE SET last_stop=excluded.last_stop,restarted_at=0`, watch.id, now)
+	return true, err
+}
+
 // A scrobble updates one resume point per title. Completion and removal of
 // the resume point commit together. Imports never change live playback.
-func (v *Module) scrobble(ctx context.Context, uid int64, m Media, progress float64, complete bool) error {
+func (v *Module) scrobble(ctx context.Context, uid, deviceID int64, m Media, progress float64, action string) error {
 	if _, _, err := m.identity(); err != nil {
 		return err
 	}
-	return v.st.Write(ctx, func(tx *sql.Tx) error {
+	var repeated bool
+	err := v.st.Write(ctx, func(tx *sql.Tx) error {
 		c, err := v.catalog(ctx, uid, tx)
 		if err != nil {
 			return err
@@ -258,8 +308,16 @@ func (v *Module) scrobble(ctx context.Context, uid int64, m Media, progress floa
 			// derive details from titles that only appear on private lists.
 			m = t.playback.merged(m)
 		}
-		if complete {
-			return c.complete(tx, uid, t, m, 30)
+		repeated, err = t.completionRetry(tx, action, progress, time.Now().Unix())
+		if err != nil {
+			return err
+		}
+		if repeated {
+			// Commit the retry timestamp and end live playback before returning 409.
+			return c.clearProgress(tx, uid, t)
+		}
+		if action == "scrobble" {
+			return c.complete(tx, uid, t, m)
 		}
 		_, key, err := m.watchKey()
 		if err != nil {
@@ -274,10 +332,25 @@ func (v *Module) scrobble(ctx context.Context, uid int64, m Media, progress floa
 				return err
 			}
 		}
-		_, err = tx.Exec(`INSERT INTO video_progress(user_id,media_key,media,progress,updated_at) VALUES(?,?,?,?,?)
-    ON CONFLICT(user_id,media_key) DO UPDATE SET media=excluded.media,progress=excluded.progress,updated_at=excluded.updated_at`, uid, key, string(data), progress, time.Now().Unix())
+		var id int64
+		err = tx.QueryRow(`INSERT INTO video_progress(user_id,media_key,media,progress,updated_at) VALUES(?,?,?,?,?)
+    ON CONFLICT(user_id,media_key) DO UPDATE SET media=excluded.media,progress=excluded.progress,updated_at=excluded.updated_at
+    RETURNING id`, uid, key, string(data), progress, time.Now().Unix()).Scan(&id)
+		if err != nil {
+			return err
+		}
+		if action == "start" {
+			_, err = tx.Exec(`INSERT INTO video_watching(user_id,device_id,progress_id) VALUES(?,?,?)
+                ON CONFLICT(user_id) DO UPDATE SET device_id=excluded.device_id,progress_id=excluded.progress_id`, uid, deviceID, id)
+		} else {
+			_, err = tx.Exec("DELETE FROM video_watching WHERE user_id=? AND progress_id=? AND device_id=?", uid, id, deviceID)
+		}
 		return err
 	})
+	if err == nil && repeated {
+		return duplicate
+	}
+	return err
 }
 
 type historyAction int

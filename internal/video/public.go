@@ -19,11 +19,23 @@ func (v *Module) Public(uid int64) bool {
 	return v.st.DB().QueryRow("SELECT 1 FROM video_public WHERE user_id=?", uid).Scan(&enabled) == nil && enabled
 }
 
-func (v *Module) SetPublic(uid int64, enabled bool) error {
+func (v *Module) PublicLive(uid int64) bool {
+	var enabled bool
+	return v.st.DB().QueryRow("SELECT 1 FROM video_public_live WHERE user_id=?", uid).Scan(&enabled) == nil && enabled
+}
+
+func (v *Module) SetPublic(uid int64, enabled, live bool) error {
 	return v.st.Write(context.Background(), func(tx *sql.Tx) error {
 		query := "DELETE FROM video_public WHERE user_id=?"
 		if enabled {
 			query = "INSERT OR IGNORE INTO video_public(user_id) VALUES(?)"
+		}
+		if _, err := tx.Exec(query, uid); err != nil || !enabled {
+			return err
+		}
+		query = "DELETE FROM video_public_live WHERE user_id=?"
+		if live {
+			query = "INSERT OR IGNORE INTO video_public_live(user_id) VALUES(?)"
 		}
 		_, err := tx.Exec(query, uid)
 		return err
@@ -163,7 +175,14 @@ func (c tmdbClient) cachedPoster(ctx context.Context, t *title) string {
 	if err != nil || d.Image == "" {
 		return ""
 	}
-	address := posterBase + strings.TrimPrefix(d.Image, "/api/video/poster")
+	return c.posterFile(d.Image)
+}
+
+func (c *tmdbClient) posterFile(image string) string {
+	if image == "" {
+		return ""
+	}
+	address := posterBase + strings.TrimPrefix(image, "/api/video/poster")
 	file, _ := c.cachePath(address)
 	if _, err := os.Stat(file); err != nil {
 		return ""

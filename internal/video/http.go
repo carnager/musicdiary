@@ -15,6 +15,9 @@ import (
 )
 
 func (v *Module) Routes(m *http.ServeMux, account diary.Account) {
+	m.HandleFunc("GET /api/video/now-watching", account(v.nowWatching))
+	m.HandleFunc("GET /api/video/public/{user}/now-watching", v.publicWatching)
+	m.HandleFunc("GET /api/video/public/{user}/now-watching/{art}", v.publicWatching)
 	m.HandleFunc("GET /api/video/public/{user}", v.publicHistory)
 	m.HandleFunc("GET /api/video/public/{user}/poster/{id}", v.publicPoster)
 	m.HandleFunc("GET /api/video/tracking", account(v.tracking))
@@ -167,11 +170,11 @@ func (v *Module) play(w http.ResponseWriter, r *http.Request, uid int64) {
 	}
 	if action == "stop" {
 		action = "pause"
-		if *in.Progress >= 80 {
+		if *in.Progress >= completionPercent {
 			action = "scrobble"
 		}
 	}
-	err := v.scrobble(r.Context(), uid, in.Media, *in.Progress, action == "scrobble")
+	err := v.scrobble(r.Context(), uid, r.Context().Value(deviceIDKey{}).(int64), in.Media, *in.Progress, action)
 	if err != nil {
 		problem(w, err)
 		return

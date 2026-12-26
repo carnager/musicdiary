@@ -82,6 +82,8 @@ signing in. Uncheck the corresponding option and save to revoke access.
   owner's time zone, and viewing totals. Visitors can search the history,
   browse movies and shows, and select a title to see repeat watches.
   Posters come from the local TMDB cache. Video sharing starts off.
+  **Also show what I’m watching now** is a separate opt-in for the live
+  title and episode. Playback percentages stay private.
 
 The combined timeline, watchlist, collection, ratings, tracking preferences
 and resume points remain account-only. **Set a password before sharing.**
@@ -90,6 +92,12 @@ has full access to the account, including device pairing.
 
 #### Organize your viewing
 
+- **Now watching** shows the most recent active title on Home, in Watch
+  history and in the sidebar. A paired player starts or updates it with
+  a Trakt start event. Pause and stop clear it. If the player disconnects
+  without sending either, the indicator expires after 90 minutes for an
+  episode or three hours for a movie. Progress reflects the last report
+  from the player. Imported resume points never count as live playback.
 - **Home** features a title from your library. **Continue watching** shows
   resume points. **Up next** suggests the next unwatched episode after
   the one you watched most recently in a series. With a saved TMDB guide,
@@ -193,7 +201,12 @@ paired device's bearer token. Music API tokens are separate.
   all its watches. The diary UI can delete individual watches.
 
 A stop at 80% or higher records a watch and clears its resume point. Earlier
-stops save progress. Repeated completions within 30 seconds return HTTP 409.
+stops save progress. Repeated completion reports for the same movie or episode
+return HTTP 409 until ten minutes after the last report. They keep the first
+watch date and time. A new start below 80% followed by a completion more
+than 30 seconds later counts as a rewatch even within those ten minutes.
+This rule applies only to player scrobbles. Manual entries and imports
+keep their own watch times.
 
 With library access enabled, clients can also use the following paths.
 

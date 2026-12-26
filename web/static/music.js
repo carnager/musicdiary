@@ -1950,15 +1950,7 @@ async function pageImport(view) {
 }
 
 // ---------------------------------------------------------------- now playing
-let NP = null;
-async function pollNowPlaying() {
-  if (!ME || !ME.can_read || activeModule !== musicModule) { NP = null; renderNowPlaying(); return; }
-  try { NP = (await dapi('/api/now-playing')).playing; } catch { NP = null; }
-  renderNowPlaying();
-}
-function renderNowPlaying() {
-  const side = $('#side-np');
-  const slot = $('#np-slot');
+function renderMusicPlaying(NP, side, slot) {
   if (!NP || activeModule !== musicModule) { side.innerHTML = ''; if (slot) slot.innerHTML = ''; return; }
   const pic = img.listen(NP);
   side.innerHTML = html`<a class="side-np" href="${uHref(`/track/${NP.track_id}`)}"><img src="${pic}" alt=""><div><div class="eq" style="color:var(--accent)"><i></i><i></i><i></i></div><div class="t">${NP.track}</div><div class="faint">${NP.artist}</div></div></a>`.s;

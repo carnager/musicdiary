@@ -120,7 +120,7 @@ func TestVideoOnlyPublicPoster(t *testing.T) {
 		t.Fatal(err)
 	}
 	diaryRequest(t, music, "GET", page, "", "", 404)
-	if err := s.video.SetPublic(1, false); err != nil {
+	if err := s.video.SetPublic(1, false, false); err != nil {
 		t.Fatal(err)
 	}
 	diaryRequest(t, s, "GET", page+"/poster/1", "", "", 404)

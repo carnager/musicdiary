@@ -1095,6 +1095,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.video != nil {
 		out["video_public"] = boolFlag(s.video.Public(u.ID))
+		out["video_public_live"] = boolFlag(s.video.PublicLive(u.ID))
 	}
 	if u.IsAdmin {
 		for _, k := range serverSettingKeys {
@@ -1250,7 +1251,8 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if v := body["video_public"]; s.video != nil && v != nil {
-		if err := s.video.SetPublic(u.ID, strings.TrimSpace(*v) == "1"); err != nil {
+		live := body["video_public_live"]
+		if err := s.video.SetPublic(u.ID, strings.TrimSpace(*v) == "1", live != nil && *live == "1"); err != nil {
 			serverError(w, err)
 			return
 		}

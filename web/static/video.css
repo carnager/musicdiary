@@ -262,3 +262,17 @@ body[data-module=video] .primary:hover { background: #10695f; }
 }
 .public-title .cover { flex: 0 0 90px; margin: 0; }
 .public-watch time { margin-left: auto; white-space: nowrap; }
+
+/* Live playback in the sidebar, home feature and viewing history. */
+.watching-live { display: flex; align-items: center; gap: 7px; }
+.watching-live::before {
+  content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.watching .watching-live { color: var(--accent); font-size: 12px; font-weight: 600; }
+.watching-copy { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.watching-copy .progress { max-width: 320px; margin: 7px 0 0; }
+.watching img { flex: none; width: 52px; height: 78px; }
+.side-np.watching img { width: 38px; height: 57px; }
+.side-np.watching .muted { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.side-np.watching .progress { height: 3px; }

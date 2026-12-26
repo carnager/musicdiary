@@ -44,6 +44,7 @@ async function pageDiary(view, q, video) {
       <div><h1 class="page-title">${video ? 'Watch history' : 'Combined diary'}</h1><div class="page-sub">${range.label}</div></div>
       ${periodControl(range, q)}
     </div>
+    ${video ? html`<div id="np-slot"></div>` : ''}
     <div class="stats diary-stats">${counts.map(k => statCard(names[k], fmt(totals[k])))}</div>
     ${video ? html`
       <div class="row wrap watch-actions">

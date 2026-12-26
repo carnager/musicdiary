@@ -205,6 +205,38 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
 .check input { accent-color: var(--accent); width: 16px; height: 16px; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
 .hint { font-size: 12.5px; color: var(--text-3); font-weight: 400; }
+.settings-picker { display: grid; gap: 5px; min-width: 0; align-content: start; }
+.picker-control { position: relative; font-size: 13px; }
+.picker-control input[type=text] {
+  width: 100%; padding-right: 32px; font-weight: 500; text-overflow: ellipsis;
+}
+.picker-control input:focus { border-color: var(--accent); }
+.picker-control > svg {
+  position: absolute; right: 10px; top: calc(50% - 8px); width: 16px; height: 16px;
+  pointer-events: none; fill: none; stroke: var(--text-2); stroke-width: 1.6;
+}
+.picker-control [aria-expanded=true] + svg { transform: rotate(180deg); }
+.picker-menu {
+  position: absolute; z-index: 12; inset: calc(100% + 5px) 0 auto;
+  overflow: auto; overscroll-behavior: contain; padding: 4px; background: var(--surface);
+  border: 1px solid var(--line-2); border-radius: var(--radius); box-shadow: var(--shadow);
+}
+.picker-menu.above { top: auto; bottom: calc(100% + 5px); }
+.picker-menu [role=option], .picker-note {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px; border-radius: 4px; overflow-wrap: anywhere;
+}
+.picker-menu [role=option] { cursor: pointer; }
+.picker-menu [role=option]:hover { background: var(--surface-2); }
+.picker-menu [aria-selected=true] { font-weight: 600; }
+.picker-menu .active { background: var(--accent-soft); }
+.picker-menu small { color: var(--text-2); font: 12px var(--mono); white-space: nowrap; }
+.language-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); }
+.check.share-live { display: flex; margin: 9px 0 0 28px; }
+.sharing-heading { border-top: 1px solid var(--line); padding-top: 16px; margin-top: 4px; }
+.sharing-hint, .profile-link { margin: 4px 0 0 28px; }
+.profile-link a { overflow-wrap: anywhere; }
+.profile-link .icon-btn { flex: none; }
 code, .code { font-family: var(--mono); font-size: 12.5px; background: var(--bg-2); border: 1px solid var(--line); padding: 2px 7px; border-radius: 4px; word-break: break-all; }
 pre.code { padding: 12px 14px; overflow: auto; white-space: pre; word-break: normal; }
 
