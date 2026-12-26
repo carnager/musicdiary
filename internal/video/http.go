@@ -15,6 +15,8 @@ import (
 )
 
 func (v *Module) Routes(m *http.ServeMux, account diary.Account) {
+	m.HandleFunc("GET /api/video/public/{user}", v.publicHistory)
+	m.HandleFunc("GET /api/video/public/{user}/poster/{id}", v.publicPoster)
 	m.HandleFunc("GET /api/video/tracking", account(v.tracking))
 	m.HandleFunc("PUT /api/video/tracking/{source}/{id}", account(v.setTracking))
 	m.HandleFunc("GET /api/video/preferences", account(v.preferences))

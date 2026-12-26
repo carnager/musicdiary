@@ -9,8 +9,8 @@ import (
 	"time"
 )
 
-func (v *Module) updateGuide(ctx context.Context, uid int64, token string, t *title) (*schedule, error) {
-	fresh, err := v.tmdb.schedule(ctx, token, t.media)
+func (v *Module) updateGuide(ctx context.Context, uid int64, token string, provider *tmdbClient, t *title) (*schedule, error) {
+	fresh, err := provider.schedule(ctx, token, t.media)
 	if err != nil {
 		return nil, err
 	}
@@ -21,8 +21,16 @@ func (v *Module) updateGuide(ctx context.Context, uid int64, token string, t *ti
 	// Cache writes do not change the watch catalogue or its version.
 	_, err = v.st.DB().ExecContext(ctx, `INSERT INTO video_guides(user_id,media_key,updated_at,data) VALUES(?,?,?,?)
  ON CONFLICT(user_id,media_key) DO UPDATE SET updated_at=excluded.updated_at,data=excluded.data
- WHERE excluded.updated_at >= video_guides.updated_at`, uid, t.guideKey(), fresh.Updated, string(data))
+ WHERE excluded.updated_at >= video_guides.updated_at`, uid, provider.guidePrefix()+t.guideKey(), fresh.Updated, string(data))
 	return fresh, err
+}
+
+// WakeCalendar rechecks only accounts opted into background refresh.
+func (v *Module) WakeCalendar() {
+	select {
+	case v.refresh <- struct{}{}:
+	default:
+	}
 }
 
 // One serial worker shares the interactive client's rate limiter and cache.
@@ -70,6 +78,7 @@ func (v *Module) refreshCalendars(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		provider := v.provider(uid)
 		failures := 0
 		for _, row := range c.tracked(false) {
 			t := cmp.Or(row.title.series, row.title)
@@ -78,7 +87,7 @@ func (v *Module) refreshCalendars(ctx context.Context) error {
 			var fresh bool
 			err := v.st.DB().QueryRowContext(ctx, `SELECT EXISTS(
  SELECT 1 FROM video_guides WHERE user_id=? AND media_key=? AND updated_at>?)`,
-				uid, t.guideKey(), time.Now().Add(-guideTTL).Unix()).Scan(&fresh)
+				uid, provider.guidePrefix()+t.guideKey(), time.Now().Add(-guideTTL).Unix()).Scan(&fresh)
 			if err != nil {
 				return err
 			}
@@ -90,14 +99,14 @@ func (v *Module) refreshCalendars(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			if !prefs.Calendar {
+			if !prefs.Calendar || v.st.UserLanguages(uid).TMDB != provider.lang {
 				break
 			}
 			if v.st.Setting("tmdb_token") != token {
 				return nil
 			}
 			request, cancel := context.WithTimeout(ctx, 2*time.Minute)
-			_, err = v.updateGuide(request, uid, token, t)
+			_, err = v.updateGuide(request, uid, token, provider, t)
 			cancel()
 			if err == nil || errors.Is(err, errNoMatch) {
 				failures = 0

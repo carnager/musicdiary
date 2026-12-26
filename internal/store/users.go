@@ -298,3 +298,23 @@ func (s *Store) SetUserHome(userID int64, module string) error {
 		return err
 	})
 }
+
+type Languages struct {
+	Wikipedia string
+	TMDB      string
+}
+
+func (s *Store) UserLanguages(uid int64) Languages {
+	var l Languages
+	s.db.QueryRow("SELECT wikipedia,tmdb FROM user_languages WHERE user_id=?", uid).Scan(&l.Wikipedia, &l.TMDB)
+	return l
+}
+
+// Missing fields preserve the preference of a disabled module.
+func (s *Store) SetUserLanguages(uid int64, wiki, tmdb *string) error {
+	return s.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO user_languages(user_id,wikipedia,tmdb) VALUES(?,coalesce(?,''),coalesce(?,''))
+ ON CONFLICT(user_id) DO UPDATE SET wikipedia=coalesce(?,wikipedia),tmdb=coalesce(?,tmdb)`, uid, wiki, tmdb, wiki, tmdb)
+		return err
+	})
+}

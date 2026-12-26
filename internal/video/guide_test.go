@@ -152,3 +152,84 @@ func TestSeasonGuideAndCalendar(t *testing.T) {
 		t.Fatal(month, calls)
 	}
 }
+
+func TestGuideLanguages(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "video.db"), time.UTC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.SetSetting("tmdb_token", "test"); err != nil {
+		t.Fatal(err)
+	}
+	v, err := New(st, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	v.tmdb = mockTMDB(t, func(r *http.Request) (int, string) {
+		calls++
+		switch r.URL.Path + " " + r.URL.Query().Get("language") {
+		case "/3/tv/19 ":
+			return 200, `{"id":19,"name":"Original","overview":"English","poster_path":"/en.jpg","seasons":[{"season_number":1}]}`
+		case "/3/tv/19/season/1 ":
+			return 200, `{"season_number":1,"episodes":[{"episode_number":1,"name":"First","air_date":"2020-03-19"}]}`
+		case "/3/tv/19 de-DE":
+			return 200, `{"id":19,"name":"Serie","poster_path":"/de.jpg","seasons":[{"season_number":1,"name":"Staffel 1"}]}`
+		case "/3/tv/19/season/1 de-DE":
+			return 200, `{"season_number":1,"episodes":[{"episode_number":1,"name":"Erste","air_date":"2020-03-19"}]}`
+		case "/3/tv/19/season/1/episode/1 de-DE":
+			return 200, `{"season_number":1,"episode_number":1,"name":"Erste","overview":"Zusammenfassung"}`
+		case "/3/search/tv de-DE":
+			if r.URL.Query().Get("query") != "Original" {
+				t.Fatal(r.URL)
+			}
+			return 200, `{"results":[{"id":19,"name":"Serie","original_name":"Original"}]}`
+		}
+		t.Fatalf("unexpected %s", r.URL)
+		return 500, ""
+	})
+	watch := Watch{Media: Media{Show: &Item{Title: "Original", IDs: IDs{TMDB: 19}}, Episode: &Item{Season: 1, Number: 1}}}
+	if _, err := v.record(t.Context(), 1, []Watch{watch}, logWatch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec("INSERT INTO video_preferences VALUES(1,1,0)"); err != nil {
+		t.Fatal(err)
+	}
+	set := func(lang string) {
+		if err := st.SetUserLanguages(1, nil, &lang); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func(want string, n int) {
+		t.Helper()
+		if err := v.refreshCalendars(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		v.calendar(w, httptest.NewRequest("GET", "/calendar?month=2020-03", nil), 1)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), want) || calls != n {
+			t.Fatal(w.Body.String(), calls)
+		}
+	}
+	get("First", 2)
+	set("de-DE")
+	if guides, err := v.schedules(t.Context(), 1); err != nil || len(guides) != 0 {
+		t.Fatal(guides, err)
+	}
+	get("Erste", 4)
+	get("Serie", 4)
+	guides, _ := v.schedules(t.Context(), 1)
+	for _, g := range guides {
+		if g.Overview != "English" || g.Image != "/api/video/poster/de.jpg" || g.Seasons[0].Name != "Staffel 1" {
+			t.Fatal(g)
+		}
+	}
+	m := Media{Show: &Item{Title: "Original"}, Episode: watch.Episode}
+	d, err := v.provider(1).resolve(t.Context(), "test", m)
+	if err != nil || d.Episode != "S01E01 · Erste" || d.Overview != "Zusammenfassung" || d.Title != "Serie" {
+		t.Fatal(d, err)
+	}
+	set("")
+	get("First", 6)
+}

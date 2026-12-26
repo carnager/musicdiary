@@ -300,11 +300,15 @@ func (s *Server) initialBodyClass(r *http.Request) string {
 	var target *store.User
 	if strings.HasPrefix(p, "/u/") {
 		rest := strings.TrimPrefix(p, "/u/")
-		name, _, _ := strings.Cut(rest, "/")
+		name, page, _ := strings.Cut(rest, "/")
 		if decoded, err := url.PathUnescape(name); err == nil {
 			name = decoded
 		}
-		if u, err := s.st.UserByUsername(strings.TrimSpace(name)); err == nil && (u.Public || (actor != nil && actor.ID == u.ID)) {
+		if page == "video" || strings.HasPrefix(page, "video/") {
+			if s.video != nil {
+				target = s.video.PublicUser(name)
+			}
+		} else if u, err := s.st.UserByUsername(strings.TrimSpace(name)); err == nil && (u.Public || (actor != nil && actor.ID == u.ID)) {
 			target = u
 		}
 	} else if actor != nil {
@@ -328,7 +332,7 @@ func (s *Server) initialBodyClass(r *http.Request) string {
 func (s *Server) assetVersion() string {
 	s.assetOnce.Do(func() {
 		h := fnv.New64a()
-		for _, f := range []string{"app.js", "theme.js", "style.css", "diary.js", "music.js", "video.js", "video-pages.js", "video-progress.js", "video.css"} {
+		for _, f := range []string{"app.js", "theme.js", "style.css", "diary.js", "music.js", "video.js", "video-public.js", "video-pages.js", "video-progress.js", "video.css"} {
 			b, _ := fs.ReadFile(s.static, f)
 			h.Write(b)
 		}

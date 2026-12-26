@@ -182,8 +182,10 @@ func (c *catalog) include(m Media) *title {
 	return t
 }
 
-const catalogSQL = `
- SELECT 'history' AS source,id,watched_at AS at,media_key,media,'',0,0 FROM video_history WHERE user_id=?
+const historySQL = `
+ SELECT 'history' AS source,id,watched_at AS at,media_key,media,'',0,0 FROM video_history WHERE user_id=?`
+
+const catalogSQL = historySQL + `
  UNION ALL SELECT 'library',id,added_at,media_key,media,list,rating,0 FROM video_library WHERE user_id=?
  UNION ALL SELECT 'progress',id,updated_at,media_key,media,'',0,progress FROM video_progress WHERE user_id=?
  UNION ALL SELECT 'tracking',id,0,media_key,media,state,0,0 FROM video_tracking WHERE user_id=?`
@@ -193,15 +195,17 @@ type queryer interface {
 }
 
 func (v *Module) catalog(ctx context.Context, uid int64, db queryer) (*catalog, error) {
-	cache := &v.cache
+	return v.cache.load(ctx, db, v.st, uid, catalogSQL, uid, uid, uid, uid)
+}
+
+func (cache *catalogCache) load(ctx context.Context, db queryer, st *store.Store, uid int64, query string, args ...any) (*catalog, error) {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	ver := v.st.Version()
+	ver := st.Version()
 	if cache.data != nil && cache.user == uid && cache.version == ver {
 		return cache.data, nil
 	}
-	rows, err := db.QueryContext(ctx, catalogSQL+`
- ORDER BY at DESC,id DESC`, uid, uid, uid, uid)
+	rows, err := db.QueryContext(ctx, query+` ORDER BY at DESC,id DESC`, args...)
 	if err != nil {
 		return nil, err
 	}

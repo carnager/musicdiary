@@ -574,6 +574,9 @@ func (s *Store) AlbumTarget(id int64) (*EnrichTarget, bool, error) {
 func (s *Store) SaveArtistEnrichment(id int64, mbid, image, imageSource string, info any) error {
 	b, _ := json.Marshal(info)
 	return s.Write(context.Background(), func(tx *sql.Tx) error {
+		if _, err := tx.Exec("DELETE FROM artist_bios WHERE artist_id=?", id); err != nil {
+			return err
+		}
 		_, err := tx.Exec(`UPDATE artists SET mbid=coalesce(mbid,?), image=coalesce(?,image), image_source=coalesce(?,image_source), info=?, enriched_at=? WHERE id=?`,
 			nullStr(mbid), nullStr(image), nullStr(imageSource), string(b), time.Now().Unix(), id)
 		return err

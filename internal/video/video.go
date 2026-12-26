@@ -15,15 +15,18 @@ import (
 )
 
 type Module struct {
-	refresh chan struct{}
-	cache   catalogCache
-	st      *store.Store
-	tmdb    *tmdbClient
+	refresh            chan struct{}
+	cache, sharedCache catalogCache
+	st                 *store.Store
+	tmdb               *tmdbClient
 }
 
 func New(st *store.Store, cacheDir string) (*Module, error) {
 	err := st.Write(context.Background(), func(tx *sql.Tx) error {
 		_, err := tx.Exec(`
+ CREATE TABLE IF NOT EXISTS video_public (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE
+ );
  CREATE TABLE IF NOT EXISTS video_preferences (
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   auto_calendar INTEGER NOT NULL, auto_watchlist INTEGER NOT NULL

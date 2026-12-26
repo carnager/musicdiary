@@ -86,7 +86,12 @@ const img = {
 // ---------------------------------------------------------------- api
 let ME = null;
 let VIEW_USER = null;
-let LAST_ME_USER = undefined;
+let LAST_ME_PATH = undefined;
+function mePath() {
+  if (!VIEW_USER) return '/api/me';
+  const video = /^\/u\/[^/]+\/video(?:\/|$)/.test(location.pathname);
+  return '/api/me?user=' + encodeURIComponent(VIEW_USER) + (video ? '&module=video' : '');
+}
 const hasModule = (name) => (ME?.modules || ['music']).includes(name);
 const canEdit = () => !!(ME && ME.authenticated && (!VIEW_USER || VIEW_USER.toLowerCase() === (ME.username || '').toLowerCase()));
 const uPrefix = () => VIEW_USER ? `/u/${encodeURIComponent(VIEW_USER)}` : '';
@@ -117,7 +122,7 @@ async function api(path, opts = {}) {
   try { data = await r.json(); } catch { }
   if (!r.ok) {
     if (r.status === 401 && !path.startsWith('/api/login')) {
-      LAST_ME_USER = undefined;
+      LAST_ME_PATH = undefined;
       ME && (ME.authenticated = false);
       if (!VIEW_USER && (!ME || !ME.can_read || opts.method)) { navigate('/login?next=' + encodeURIComponent(location.pathname + location.search)); }
     }
@@ -353,6 +358,19 @@ function openModal(title, body, { wide = false } = {}) {
   return { el: bg, close };
 }
 
+function metadataLanguage(provider, value, defaultLabel) {
+  const wiki = provider === 'Wikipedia';
+  const name = provider.toLowerCase() + '_language';
+  const choices = ['en-US','en-GB','de-DE','es-ES','es-MX','fr-FR','it-IT','nl-NL','pl-PL','pt-BR','pt-PT','sv-SE','da-DK','fi-FI','no-NO','cs-CZ','tr-TR','uk-UA','ru-RU','ar-SA','he-IL','ja-JP','zh-CN','zh-TW','ko-KR','hi-IN'];
+  const codes = new Set(choices.map(code => wiki ? code.split('-')[0] : code));
+  const names = new Intl.DisplayNames(['en'], {type: 'language'});
+  return html`<label class="field">${provider} language
+    <span class="hint">${wiki ? 'Artist biographies, e.g. de' : 'Titles, descriptions and artwork, e.g. de-DE'}</span>
+    <input name="${name}" list="${name}-options" value="${value}" placeholder="${defaultLabel}" maxlength="${wiki ? 12 : 5}" autocomplete="off" spellcheck="false">
+    <datalist id="${name}-options">${[...codes].map(code => html`<option value="${code}">${names.of(code)}</option>`)}</datalist>
+  </label>`;
+}
+
 async function pageSettings(view) {
   const music = hasModule('music');
   const reqs = [api('/api/settings'), hasModule('video') && api('/api/video/preferences'), music && api('/api/tokens'), music && api('/api/relay')];
@@ -363,6 +381,7 @@ async function pageSettings(view) {
   try { zones = Intl.supportedValuesOf('timeZone'); } catch { }
   const c = enr?.counts;
   const pubURL = `${origin}/u/${encodeURIComponent(s.username || ME.username)}`;
+  const videoURL = pubURL + '/video';
   const usersList = usersRes?.users || [];
 
   view.innerHTML = html`
@@ -376,8 +395,15 @@ async function pageSettings(view) {
         <label class="field">Username<input type="text" name="username" value="${s.username || ME.username}"></label>
         <label class="field">Time zone <span class="hint">for diary dates and reports</span><input type="text" name="timezone" list="tz" value="${s.timezone || ME.timezone}" placeholder="Europe/Berlin"></label>
         <datalist id="tz">${zones.map((z) => html`<option value="${z}">`)}</datalist>
+        ${music ? metadataLanguage('Wikipedia', s.wikipedia_language, 'Server default (' + (s.wikipedia_default || 'en') + ')') : ''}
+        ${hasModule('video') ? metadataLanguage('TMDB', s.tmdb_language, 'English (en-US)') : ''}
         <label class="check" ${music ? '' : raw('hidden')}><input type="checkbox" name="public" ${s.public === '1' ? raw('checked') : ''}> Anyone with your public link can view your music history</label>
         ${music && s.public === '1' ? html`<div class="row wrap"><span class="faint small">Public link:</span><code>${pubURL}</code><button type="button" class="icon-btn" data-copy="${pubURL}" title="Copy">${raw(icons.copy)}</button><a class="btn small" href="/badges">Badges &amp; signatures</a></div>` : ''}
+        ${hasModule('video') ? html`<label class="check"><input type="checkbox" name="video_public" ${s.video_public === '1' ? raw('checked') : ''}> Anyone can view my Movies &amp; TV watch history</label>
+          <div class="muted small">Shares watched movies, episodes, dates and totals. Lists, ratings and resume points stay private.</div>
+          ${s.video_public === '1' ? html`<div class="row wrap"><a class="small" href="${videoURL}" target="_blank" rel="noopener" style="overflow-wrap:anywhere">${videoURL}</a>
+            <button type="button" class="icon-btn" data-copy="${videoURL}" title="Copy Movies &amp; TV link" aria-label="Copy Movies &amp; TV link">${raw(icons.copy)}</button></div>` : ''}
+          ${!s.password_set && !s.multi_user ? html`<strong class="small">Set a password before sharing. Anyone who can reach this server currently has full account access.</strong>` : ''}` : ''}
         <div><button class="primary">Save</button></div>
       </form>
       <form class="card" id="f-pw" style="display:flex;flex-direction:column;gap:14px">
@@ -450,7 +476,7 @@ async function pageSettings(view) {
       <form class="card" id="f-meta" style="display:flex;flex-direction:column;gap:14px">
         <h3>Metadata &amp; artwork <span class="badge admin">server</span></h3>
         <div class="muted small">Artist and album data comes from MusicBrainz, artwork from the Cover Art Archive, fanart.tv and Deezer, biographies from Wikipedia. Shared across all users.</div>
-        <label class="field">Wikipedia language <span class="hint">for artist biographies (falls back to English)</span><input type="text" name="wiki_lang" value="${s.wiki_lang || 'en'}" maxlength="8"></label>
+        <label class="field">Default Wikipedia language <span class="hint">for public profiles and users without a preference</span><input type="text" name="wiki_lang" value="${s.wiki_lang || 'en'}" maxlength="12"></label>
         <label class="field">fanart.tv API key <span class="hint">optional, for artist photos and backgrounds (<a href="https://fanart.tv/get-an-api-key/" target="_blank" rel="noopener">get one</a>)</span><input type="text" name="fanart_key" value="${s.fanart_key || ''}" autocomplete="off"></label>
         <label class="field">Last.fm API key <span class="hint">needed for Last.fm imports (<a href="https://www.last.fm/api/account/create" target="_blank" rel="noopener">create one</a>)</span><input type="text" name="lastfm_key" value="${s.lastfm_key || ''}" autocomplete="off"></label>
         <label class="check"><input type="checkbox" name="enrich" ${s.enrich_disabled === '1' ? '' : raw('checked')}> Fetch metadata in the background</label>
@@ -508,7 +534,11 @@ curl "${origin}/api/stats/top/artists?period=month&limit=10" -H "Authorization: 
   $('#f-general', view).addEventListener('submit', async (e) => {
     e.preventDefault(); const f = new FormData(e.target);
     const values = { username: f.get('username'), timezone: f.get('timezone') };
+    if (hasModule('video')) values.video_public = f.has('video_public') ? '1' : '0';
     if (music) values.public = f.has('public') ? '1' : '0';
+    for (const field of ['wikipedia_language', 'tmdb_language']) {
+      if (f.has(field)) values[field] = f.get(field).trim();
+    }
     if (f.has('home_module')) values.home_module = f.get('home_module');
     if (await save(values)) render();
   });
@@ -650,6 +680,7 @@ const sharedRoutes = [
 let activeModule;
 const musicMark = $('.side .brand-mark').innerHTML;
 function availableModules() {
+  if (VIEW_USER && ME?.viewing?.module === 'video') return [publicVideoModule];
   return diaryModules.filter(m => hasModule(m.id) && (!m.private || ME.authenticated && !VIEW_USER));
 }
 
@@ -658,7 +689,7 @@ function updateNavLinks(path) {
   const multiple = available.length > 1;
   const scoped = VIEW_USER && ME.can_read;
   const mod = activeModule;
-  const home = scoped ? uHref('/') : !multiple && mod === musicModule ? '/' : mod?.home || '/';
+  const home = scoped ? uHref(mod === publicVideoModule ? mod.home : '/') : !multiple && mod === musicModule ? '/' : mod?.home || '/';
   const switcher = $('#module-switch');
   switcher.hidden = !multiple;
   switcher.innerHTML = val(available.map(m => html`<a href="${m.home}" data-module="${m.id}" ${m === mod ? raw('aria-current="true"') : ''}>${m.label}</a>`));
@@ -673,7 +704,8 @@ function updateNavLinks(path) {
   $('[data-nav="diary"]').hidden = !multiple;
   $('[data-nav="diary"]').href = '/diary' + context;
   $('[data-nav="settings"]').href = '/settings' + context;
-  const video = mod === videoModule;
+  const video = mod?.id === 'video';
+  $('.shared-nav').hidden = mod === publicVideoModule;
   const logo = $('.side .brand-mark');
   logo.innerHTML = video ? '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><rect x="3" y="6" width="26" height="20" rx="3"/><path d="M13 11l8 5-8 5z"/></svg>' : musicMark;
   document.body.dataset.module = mod?.id || '';
@@ -682,7 +714,7 @@ function updateNavLinks(path) {
     $('span:last-child', a).firstChild.textContent = multiple ? 'media' : video ? 'video' : 'music';
   });
   const form = $('.video-search');
-  form.hidden = !video || !ME.authenticated || path === '/login' || path === '/diary';
+  form.hidden = mod !== videoModule || !ME.authenticated || path === '/login' || path === '/diary';
   form.elements.q.value = path === '/video/search' ? new URLSearchParams(location.search).get('q') || '' : '';
   $('#search-results').hidden = true;
   if (video) $('#search').value = '';
@@ -741,7 +773,7 @@ async function render() {
     VIEW_USER = null;
   }
 
-  const userChanged = LAST_ME_USER !== VIEW_USER;
+  const userChanged = LAST_ME_PATH !== mePath();
   if (userChanged) {
     await refreshMe();
     if (seq !== renderSeq) return;
@@ -801,7 +833,7 @@ async function render() {
     await route[2](target, q, m);
     if (seq !== renderSeq) return;
     clearTimeout(loader);
-    if (VIEW_USER && ME?.viewing) {
+    if (VIEW_USER && ME?.viewing && owner !== publicVideoModule) {
       const own = ME.authenticated && ME.username && ME.username.toLowerCase() === ME.viewing.username.toLowerCase();
       if (!own) {
         target.insertAdjacentHTML('afterbegin', html`<div class="profile-bar">
@@ -817,7 +849,7 @@ async function render() {
     renderNowPlaying();
     if (target._afterAttach) target._afterAttach();
     const titleEl = $('.page-title, h1', target);
-    const suffix = VIEW_USER && ME?.viewing ? `${ME.viewing.username} · musicdiary` : hasModule('video') ? 'mediadiary' : 'musicdiary';
+    const suffix = owner === publicVideoModule ? 'videodiary' : VIEW_USER && ME?.viewing ? `${ME.viewing.username} · musicdiary` : hasModule('video') ? 'mediadiary' : 'musicdiary';
     document.title = (titleEl ? titleEl.textContent.trim() + ' · ' : '') + suffix;
     if (location.hash) { const el = document.getElementById(location.hash.slice(1)); el && el.scrollIntoView(); }
   } catch (err) {
@@ -853,8 +885,11 @@ $$('.theme-toggle').forEach((b) => b.addEventListener('click', () => {
 }));
 
 async function refreshMe() {
-  LAST_ME_USER = VIEW_USER;
-  ME = await api(VIEW_USER ? '/api/me?user=' + encodeURIComponent(VIEW_USER) : '/api/me');
+  const path = mePath();
+  const me = await api(path);
+  if (path !== mePath()) return;
+  LAST_ME_PATH = path;
+  ME = me;
   const rawPath = location.pathname.replace(/\/+$/, '') || '/';
   const um = rawPath.match(/^\/u\/([^/]+)(\/.*)?$/);
   updateChrome(um ? (um[2] || '/') : rawPath);

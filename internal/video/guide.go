@@ -17,8 +17,9 @@ import (
 // logging an episode never requires refreshing the season from TMDB.
 type schedule struct {
 	details
-	Seasons []seasonGuide `json:"seasons,omitempty"`
-	Updated int64         `json:"updated"`
+	Language string        `json:"language,omitempty"`
+	Seasons  []seasonGuide `json:"seasons,omitempty"`
+	Updated  int64         `json:"updated"`
 }
 
 type seasonGuide struct {
@@ -41,7 +42,7 @@ func (c *tmdbClient) schedule(ctx context.Context, token string, m Media) (*sche
 	if err != nil {
 		return nil, err
 	}
-	g := &schedule{details: d, Updated: time.Now().Unix()}
+	g := &schedule{details: d, Language: c.lang, Updated: time.Now().Unix()}
 	if _, err := time.Parse(time.DateOnly, g.Release); err != nil {
 		g.Release = ""
 	}
@@ -88,6 +89,22 @@ func (c *tmdbClient) schedule(ctx context.Context, token string, m Media) (*sche
 
 func (t *title) guideKey() string { return t.kind + " " + t.media.primary().key() }
 
+// Keep existing default-language guides usable on upgrade. The original
+// keys always start with "show " or "movie ".
+func (c *tmdbClient) guidePrefix() string {
+	if c.lang == "" {
+		return ""
+	}
+	return c.lang + "|"
+}
+
+func (g *schedule) label(item *Item) string {
+	if g.Language == "" || g.Title == "" {
+		return item.label()
+	}
+	return (Item{Title: g.Title, Year: cmp.Or(g.Year, item.Year)}).label()
+}
+
 const guideTTL = 24 * time.Hour
 
 func (g *schedule) fresh() bool {
@@ -119,9 +136,10 @@ func (v *Module) guide(w http.ResponseWriter, r *http.Request, uid int64) {
 		fail(w, 404, "Unknown series")
 		return
 	}
+	provider := v.provider(uid)
 	var raw []byte
 	var saved *schedule
-	err = v.st.DB().QueryRowContext(ctx, "SELECT data FROM video_guides WHERE user_id=? AND media_key=?", uid, t.guideKey()).Scan(&raw)
+	err = v.st.DB().QueryRowContext(ctx, "SELECT data FROM video_guides WHERE user_id=? AND media_key=?", uid, provider.guidePrefix()+t.guideKey()).Scan(&raw)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		problem(w, err)
 		return
@@ -131,7 +149,7 @@ func (v *Module) guide(w http.ResponseWriter, r *http.Request, uid int64) {
 	}
 	result := saved
 	if !saved.fresh() {
-		fresh, err := v.updateGuide(ctx, uid, token, t)
+		fresh, err := v.updateGuide(ctx, uid, token, provider, t)
 		if err == nil {
 			result = fresh
 		} else if progress && saved == nil && errors.Is(err, errNoMatch) {
@@ -162,7 +180,9 @@ func (v *Module) schedules(ctx context.Context, uid int64) (map[string]*schedule
 	if v.st.Setting("tmdb_token") == "" {
 		return out, nil
 	}
-	rows, err := v.st.DB().QueryContext(ctx, "SELECT media_key,data FROM video_guides WHERE user_id=?", uid)
+	prefix := v.provider(uid).guidePrefix()
+	rows, err := v.st.DB().QueryContext(ctx, `SELECT media_key,data FROM video_guides WHERE user_id=?
+ AND (media_key GLOB ? OR media_key GLOB ?)`, uid, prefix+"show *", prefix+"movie *")
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +195,7 @@ func (v *Module) schedules(ctx context.Context, uid int64) (map[string]*schedule
 		}
 		var g schedule
 		if json.Unmarshal(raw, &g) == nil {
-			out[key] = &g
+			out[strings.TrimPrefix(key, prefix)] = &g
 		}
 	}
 	return out, rows.Err()
@@ -222,7 +242,7 @@ func (v *Module) calendar(w http.ResponseWriter, r *http.Request, uid int64) {
 		if g == nil {
 			continue
 		}
-		entry := release{Title: t.media.primary().label(), Ref: row.ref(), Kind: t.kind, Image: g.Image}
+		entry := release{Title: g.label(t.media.primary()), Ref: row.ref(), Kind: t.kind, Image: g.Image}
 		if t.kind == "movie" {
 			if strings.HasPrefix(g.Release, month+"-") {
 				entry.Date = g.Release

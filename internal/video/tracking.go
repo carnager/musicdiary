@@ -151,6 +151,7 @@ func (t *title) showProgress(g *schedule, today string) showProgress {
 	if g == nil {
 		return p
 	}
+	p.Title = g.label(t.media.Show)
 	p.Stale, p.Image, p.Status = !g.fresh(), g.Image, g.Status
 	p.Ended = g.Status == "Ended" || g.Status == "Canceled" || g.Status == "Cancelled"
 	localWatched := p.Watched
@@ -270,10 +271,7 @@ func (v *Module) preferences(w http.ResponseWriter, r *http.Request, uid int64) 
 		return
 	}
 	if p.Calendar {
-		select {
-		case v.refresh <- struct{}{}:
-		default:
-		}
+		v.WakeCalendar()
 	}
 	respond(w, 200, p)
 }

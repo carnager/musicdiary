@@ -241,9 +241,15 @@ async function pageVideoHome(view) {
   setupTMDB(view);
 }
 
+function tmdbLabel(local, d) {
+  if (!d.title || (!ME.tmdb_language && !/^(IMDb|TVDB|TMDB|Trakt) /.test(local))) return local;
+  return d.title + (d.year ? ' (' + d.year + ')' : '');
+}
+
 function enrichCard(el, d) {
   const title = $('.tile-title', el);
-  if (/^(IMDb|TVDB|TMDB|Trakt) /.test(title.textContent)) title.textContent = d.title;
+  title.textContent = tmdbLabel(title.textContent, d);
+  if (ME.tmdb_language && el.hasAttribute('title')) el.title = title.textContent;
   if (d.episode) $('.tile-detail', el).textContent = d.episode;
   const hero = el.classList.contains('video-feature');
   if (hero) $('.feature-overview', el).textContent = d.overview || '';
@@ -482,9 +488,7 @@ function setupTMDB(view, onProgress) {
     if (!d || !art.isConnected) return;
     if (!art.classList.contains('video-art')) { enrichCard(art, d); return; }
     const title = $('.title-details', row);
-    if (/^(IMDb|TVDB|TMDB|Trakt) /.test(title.textContent)) {
-      title.textContent = d.title + (d.year ? ' (' + d.year + ')' : '');
-    }
+    title.textContent = tmdbLabel(title.textContent, d);
     if (d.episode) $('.diary-title .muted', row).textContent = d.episode;
     if (d.image) {
       const img = new Image();

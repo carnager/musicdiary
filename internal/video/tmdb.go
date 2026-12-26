@@ -1,6 +1,7 @@
 package video
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -34,18 +35,34 @@ var (
 )
 
 type tmdbClient struct {
-	dir    string
-	client *http.Client
-	pace   *ratelimit.Limiter
-	locks  [32]sync.Mutex
+	dir       string
+	client    *http.Client
+	pace      *ratelimit.Limiter
+	locks     *[32]sync.Mutex
+	lang      string
+	cacheOnly bool
 }
 
 func newTMDB(dir string) *tmdbClient {
 	return &tmdbClient{
 		dir:    dir,
+		locks:  new([32]sync.Mutex),
 		client: &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		pace:   ratelimit.New(125 * time.Millisecond),
 	}
+}
+
+// Each request gets an immutable language choice. Transport, rate limiting
+// and cache locks are shared even when accounts use different languages.
+func (v *Module) provider(uid int64) *tmdbClient {
+	c := *v.tmdb
+	c.lang = v.st.UserLanguages(uid).TMDB
+	return &c
+}
+
+func (c *tmdbClient) cachePath(address string) (string, byte) {
+	key := sha256.Sum256([]byte(address))
+	return filepath.Join(c.dir, fmt.Sprintf("%x", key)), key[0]
 }
 
 // Cache only public provider responses. Neither user IDs, viewing times nor
@@ -65,9 +82,17 @@ func (c *tmdbClient) fetch(ctx context.Context, resource, token string, image bo
 		limit = 4 << 20
 		ttl = 30 * 24 * time.Hour
 	}
-	key := sha256.Sum256([]byte(address))
-	file := filepath.Join(c.dir, fmt.Sprintf("%x", key))
-	lock := &c.locks[int(key[0])%len(c.locks)]
+	file, bucket := c.cachePath(address)
+	// Shared profiles can use stale artwork, but must never trigger a
+	// provider request or wait for an in-flight download.
+	if c.cacheOnly {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			return nil, errNoMatch
+		}
+		return b, nil
+	}
+	lock := &c.locks[int(bucket)%len(c.locks)]
 	lock.Lock()
 	defer lock.Unlock()
 	if info, err := os.Stat(file); err == nil && time.Since(info.ModTime()) < ttl {
@@ -129,6 +154,13 @@ func (c *tmdbClient) fetch(ctx context.Context, resource, token string, image bo
 }
 
 func (c *tmdbClient) get(ctx context.Context, resource, token string, dest any) error {
+	if c.lang != "" {
+		sep := "?"
+		if strings.Contains(resource, "?") {
+			sep = "&"
+		}
+		resource += sep + "language=" + url.QueryEscape(c.lang)
+	}
 	data, err := c.fetch(ctx, resource, token, false)
 	if err != nil {
 		return err
@@ -140,16 +172,18 @@ func (c *tmdbClient) get(ctx context.Context, resource, token string, dest any) 
 }
 
 type tmdbTitle struct {
-	ID       int64  `json:"id"`
-	Title    string `json:"title"`
-	Name     string `json:"name"`
-	Date     string `json:"release_date"`
-	First    string `json:"first_air_date"`
-	Overview string `json:"overview"`
-	Poster   string `json:"poster_path"`
-	Backdrop string `json:"backdrop_path"`
-	Runtime  int    `json:"runtime"`
-	Genres   []struct {
+	ID            int64  `json:"id"`
+	Title         string `json:"title"`
+	Name          string `json:"name"`
+	OriginalTitle string `json:"original_title"`
+	OriginalName  string `json:"original_name"`
+	Date          string `json:"release_date"`
+	First         string `json:"first_air_date"`
+	Overview      string `json:"overview"`
+	Poster        string `json:"poster_path"`
+	Backdrop      string `json:"backdrop_path"`
+	Runtime       int    `json:"runtime"`
+	Genres        []struct {
 		Name string `json:"name"`
 	} `json:"genres"`
 	Seasons []tmdbSeason `json:"seasons"`
@@ -167,6 +201,7 @@ type tmdbSeason struct {
 }
 
 type details struct {
+	Original   string       `json:"-"`
 	SeasonList []tmdbSeason `json:"-"`
 	Status     string       `json:"status,omitempty"`
 	Release    string       `json:"release,omitempty"`
@@ -191,13 +226,13 @@ func posterURL(path string) string {
 }
 
 func (t tmdbTitle) details(kind string) details {
-	name, date := t.Title, t.Date
+	name, date, original := t.Title, t.Date, t.OriginalTitle
 	if kind == "tv" {
-		name, date = t.Name, t.First
+		name, date, original = t.Name, t.First, t.OriginalName
 	}
 	year, _, _ := strings.Cut(date, "-")
 	y, _ := strconv.Atoi(year)
-	d := details{ID: t.ID, Kind: kind, Title: name, Year: y, Overview: t.Overview, Runtime: t.Runtime, SeasonList: t.Seasons, Status: t.Status, Release: date}
+	d := details{ID: t.ID, Kind: kind, Title: cmp.Or(name, original), Original: original, Year: y, Overview: t.Overview, Runtime: t.Runtime, SeasonList: t.Seasons, Status: t.Status, Release: date}
 	d.Image = posterURL(t.Poster)
 	if name := strings.TrimPrefix(t.Backdrop, "/"); posterName.MatchString(name) {
 		d.Backdrop = "/api/video/poster/" + name + "?wide=1"
@@ -288,29 +323,51 @@ func (c *tmdbClient) resolve(ctx context.Context, token string, m Media) (detail
 		id = match.ID
 	}
 	if id <= 0 && item.Title != "" {
-		results, err := c.search(ctx, token, kind, item.Title, item.Year)
-		if err != nil {
-			return details{}, err
-		}
-		for _, result := range results {
-			if store.Key(result.Title) != store.Key(item.Title) || (item.Year > 0 && item.Year != result.Year) {
-				continue
+		// A title-only entry may be in the original language or in the
+		// English used before the account changed its preference.
+		lookup := *c
+		for {
+			results, err := lookup.search(ctx, token, kind, item.Title, item.Year)
+			if err != nil {
+				return details{}, err
 			}
-			if id > 0 {
-				return details{}, errNoMatch
+			key := store.Key(item.Title)
+			for _, result := range results {
+				if (store.Key(result.Title) != key && store.Key(result.Original) != key) || (item.Year > 0 && item.Year != result.Year) {
+					continue
+				}
+				if id > 0 {
+					return details{}, errNoMatch
+				}
+				id = result.ID
 			}
-			id = result.ID
+			if id > 0 || lookup.lang == "" {
+				break
+			}
+			lookup.lang = ""
 		}
 	}
 	if id <= 0 {
 		return details{}, errNoMatch
 	}
 	var title tmdbTitle
-	if err := c.get(ctx, fmt.Sprintf("/%s/%d", kind, id), token, &title); err != nil {
+	path := fmt.Sprintf("/%s/%d", kind, id)
+	if err := c.get(ctx, path, token, &title); err != nil {
 		return details{}, err
 	}
 	if title.ID != id {
 		return details{}, errNoMatch
+	}
+	if c.lang != "" && (title.Overview == "" || title.Poster == "" || (title.Title == "" && title.Name == "")) {
+		fallback := *c
+		fallback.lang = ""
+		var en tmdbTitle
+		if fallback.get(ctx, path, token, &en) == nil && en.ID == id {
+			title.Overview = cmp.Or(title.Overview, en.Overview)
+			title.Poster = cmp.Or(title.Poster, en.Poster)
+			title.Title = cmp.Or(title.Title, en.Title)
+			title.Name = cmp.Or(title.Name, en.Name)
+		}
 	}
 	info := title.details(kind)
 	if e := m.Episode; e != nil {
@@ -372,7 +429,7 @@ func (v *Module) metadata(w http.ResponseWriter, r *http.Request, uid int64) {
 	if r.URL.Query().Get("series") == "1" && row.title.series != nil {
 		media = row.title.series.media
 	}
-	d, err := v.tmdb.resolve(r.Context(), token, media)
+	d, err := v.provider(uid).resolve(r.Context(), token, media)
 	if errors.Is(err, errNoMatch) {
 		respond(w, 200, nil)
 		return
@@ -401,7 +458,7 @@ func (v *Module) search(w http.ResponseWriter, r *http.Request, uid int64) {
 		fail(w, 400, "Choose a movie or show and enter a title")
 		return
 	}
-	results, err := v.tmdb.search(r.Context(), token, kind, title, year)
+	results, err := v.provider(uid).search(r.Context(), token, kind, title, year)
 	if err != nil {
 		tmdbProblem(w, err)
 		return

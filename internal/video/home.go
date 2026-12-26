@@ -86,6 +86,7 @@ func (r *record) suggestion(g *schedule, today string) *card {
 					continue
 				}
 				item := r.card()
+				item.Title = g.label(t.series.media.Show)
 				item.Rating = 0
 				item.Series, item.Season, item.Number = true, s.Number, ep.Number
 				item.Detail = fmt.Sprintf("S%02dE%02d", s.Number, ep.Number)

@@ -52,6 +52,12 @@ CREATE TABLE IF NOT EXISTS user_home (
  module TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS user_languages (
+ user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+ wikipedia TEXT NOT NULL DEFAULT '',
+ tmdb TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS tokens (
 	token      TEXT PRIMARY KEY,
 	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -73,6 +79,15 @@ CREATE TABLE IF NOT EXISTS artists (
 	image_source TEXT,
 	info         TEXT,            -- JSON blob with MusicBrainz/Deezer metadata
 	enriched_at  INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS artist_bios (
+ artist_id INTEGER NOT NULL REFERENCES artists(id) ON DELETE CASCADE,
+ language TEXT NOT NULL,
+ bio TEXT NOT NULL,
+ page TEXT NOT NULL,
+ fetched_at INTEGER NOT NULL,
+ PRIMARY KEY(artist_id, language)
 );
 
 CREATE TABLE IF NOT EXISTS albums (

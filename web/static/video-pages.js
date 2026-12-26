@@ -132,7 +132,7 @@ async function pageVideoTitle(view, q, ref) {
       const hero = $('.title-feature', view);
       if (d.backdrop) hero.insertAdjacentHTML('afterbegin', html`<img src="${d.backdrop}" alt="">`.s);
       if (d.image) hero.insertAdjacentHTML('beforeend', html`<img class="feature-poster" src="${d.image}" alt="">`.s);
-      if (/^(IMDb|TVDB|TMDB|Trakt) /.test(name)) $('h1', hero).textContent = d.title;
+      $('h1', hero).textContent = tmdbLabel(name, d);
       if (d.episode) $('.episode-name', hero).textContent = d.episode;
       $('.detail-meta', hero).innerHTML = html`<p>${[...(d.genres || []), d.runtime && d.runtime + ' min', !episode && d.release && releaseDay(d.release), !episode && d.status].filter(Boolean).join(' · ')}</p>
         <p>${d.overview}</p>
@@ -167,7 +167,7 @@ function drawEpisodes(box, ref, data, remote, save, stale, loading) {
   for (const ep of data.episodes) {
     const group = season(ep.season);
     const match = group.episodes.get(ep.number);
-    group.episodes.set(ep.number, { aired:!remote, ...match, ...ep, name:ep.name || match?.name });
+    group.episodes.set(ep.number, { aired:!remote, ...match, ...ep, name:ME.tmdb_language && match?.name || ep.name || match?.name });
   }
   const seasons = [...groups.values()].sort((a,b) => (a.n || Infinity) - (b.n || Infinity));
   if (!seasons.length) {

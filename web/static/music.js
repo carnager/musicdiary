@@ -969,6 +969,11 @@ function bindEntityListens(view, kind, id, list, r) {
 }
 const LINK_NAMES = { homepage: 'Website', bandcamp: 'Bandcamp', discogs: 'Discogs', spotify: 'Spotify', soundcloud: 'SoundCloud', youtube: 'YouTube', lastfm: 'Last.fm', instagram: 'Instagram', musicbrainz: 'MusicBrainz' };
 
+function artistBio(info) {
+  const bioURL = safeURL(info.bio_url);
+  return info.bio ? html`<div class="bio clamp" id="bio">${info.bio}</div><div class="row" style="margin-top:8px"><button class="ghost small" id="bio-more">Read more</button>${bioURL ? html`<a class="faint small" href="${bioURL}" target="_blank" rel="noopener">Wikipedia ↗</a>` : ''}</div>` : '';
+}
+
 async function pageArtist(view, q, id) {
   const ep = entityRangeQuery(q);
   const qs = ep.toString();
@@ -982,7 +987,8 @@ async function pageArtist(view, q, id) {
   const genres = [...new Set(info.genres || [])].slice(0, 8);
   const links = Object.entries(info.links || {}).map(([k, u]) => [k, safeURL(u)]).filter(([, u]) => u);
   if (safeURL(info.deezer_url)) links.push(['deezer', safeURL(info.deezer_url)]);
-  const bioURL = safeURL(info.bio_url);
+  const loadBio = !isPeriod && ME.authenticated && ME.wikipedia_language &&
+    ME.wikipedia_language !== info.bio_lang && (info.wikidata || a.mbid);
   const tracksTotal = d.tracks_total ?? d.tracks.length;
   const maxT = d.tracks[0]?.plays || 1;
   const collabs = d.collaborators || [];
@@ -1002,8 +1008,8 @@ async function pageArtist(view, q, id) {
       ${periodControl(r, pq)}
     </div>
     ${entityStatsBlock(a, d.stats, 'artist_id', r, d.timeline)}
-    ${!isPeriod && (info.bio || links.length) ? html`<section class="section card">
-      ${info.bio ? html`<div class="bio clamp" id="bio">${info.bio}</div><div class="row" style="margin-top:8px"><button class="ghost small" id="bio-more">Read more</button>${bioURL ? html`<a class="faint small" href="${bioURL}" target="_blank" rel="noopener">Wikipedia ↗</a>` : ''}</div>` : ''}
+    ${!isPeriod && (loadBio || info.bio || links.length) ? html`<section class="section card">
+      <div id="artist-bio">${loadBio ? html`<span class="muted small">Loading biography…</span>` : artistBio(info)}</div>
       ${links.length ? html`<div class="links">${links.map(([k, u]) => html`<a href="${u}" target="_blank" rel="noopener">${LINK_NAMES[k] || k[0].toUpperCase() + k.slice(1)} ↗</a>`)}</div>` : ''}
     </section>` : ''}
     ${d.timeline ? html`<section class="section card"><div class="section-head"><h2>Listening history</h2></div>${barChart(d.timeline.buckets, { unit: d.timeline.unit, h: 170, link: (b) => b.from ? listensHref({ artist_id: a.id, from: b.from, to: b.to }) : '' })}</section>` : ''}
@@ -1020,8 +1026,23 @@ async function pageArtist(view, q, id) {
     </section>` : ''}
     ${entityListensBlock('artist_id', a.id, totalPlays, d.recent, r, d.timeline)}`}`.s;
   bindPeriod(view, pq, { persist: false });
-  const bm = $('#bio-more', view);
-  bm && bm.addEventListener('click', () => { $('#bio', view).classList.toggle('clamp'); bm.textContent = $('#bio', view).classList.contains('clamp') ? 'Read more' : 'Show less'; });
+  const bio = $('#artist-bio', view);
+  if (bio) {
+    bio.onclick = e => {
+      if (e.target.id !== 'bio-more') return;
+      const clamped = $('#bio', bio).classList.toggle('clamp');
+      e.target.textContent = clamped ? 'Read more' : 'Show less';
+    };
+    if (loadBio) view._afterAttach = () => {
+      const controller = new AbortController();
+      currentCleanup = () => controller.abort();
+      api(`/api/artists/${id}/bio`, {signal: controller.signal}).catch(() => info).then(result => {
+        if (!view.isConnected || controller.signal.aborted) return;
+        bio.innerHTML = artistBio(result).s || '';
+        if (!result.bio && !links.length) bio.parentElement.hidden = true;
+      });
+    };
+  }
   const mt = $('#more-tracks', view);
   if (mt) {
     let loaded = d.tracks.slice();

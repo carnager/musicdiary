@@ -308,11 +308,13 @@ func (e *Enricher) artist(ctx context.Context, t *store.EnrichTarget) error {
 			links["musicbrainz"] = "https://musicbrainz.org/artist/" + mbid
 			info["links"] = links
 			if wikidata != "" {
+				info["wikidata"] = wikidata
 				lang := e.st.Setting("wiki_lang")
 				if lang == "" {
 					lang = "en"
 				}
 				if bio, page, err := e.c.wikipediaBio(ctx, wikidata, lang); err == nil && bio != "" {
+					info["bio_lang"] = lang
 					info["bio"] = bio
 					if safePage := safeHTTPURL(page); safePage != "" {
 						info["bio_url"] = safePage

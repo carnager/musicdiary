@@ -23,6 +23,7 @@ import (
 )
 
 var wikiLangRe = regexp.MustCompile(`^[a-z]{2,3}(-[a-z0-9]{2,8})?$`)
+var tmdbLangRe = regexp.MustCompile(`^[a-z]{2}(-[a-z]{2})?$`)
 
 func validateHTTPURL(raw string) bool {
 	u, err := url.Parse(raw)
@@ -83,6 +84,7 @@ func (s *Server) musicRoutes() {
 
 	// artists, albums, tracks
 	m.HandleFunc("GET /api/artists/{id}", s.read(s.handleArtist))
+	m.HandleFunc("GET /api/artists/{id}/bio", s.account(s.handleBiography))
 	m.HandleFunc("GET /api/artists/{id}/tracks", s.read(s.handleArtistTracks))
 	m.HandleFunc("GET /api/albums/{id}", s.read(s.handleAlbum))
 	m.HandleFunc("GET /api/tracks/{id}", s.read(s.handleTrack))
@@ -122,7 +124,16 @@ func (s *Server) musicRoutes() {
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	actor, _ := s.resolveActor(r)
-	target, _, _ := s.resolveReadTarget(r, actor)
+	name := strings.TrimSpace(r.URL.Query().Get("user"))
+	videoProfile := name != "" && r.URL.Query().Get("module") == "video"
+	var target *store.User
+	if videoProfile {
+		if s.video != nil {
+			target = s.video.PublicUser(name)
+		}
+	} else {
+		target, _, _ = s.resolveReadTarget(r, actor)
+	}
 
 	out := map[string]any{
 		"authenticated": actor != nil,
@@ -135,6 +146,9 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		}
 		out["modules"] = s.modules
 		out["home_module"] = s.homeModule(actor.ID)
+		langs := s.st.UserLanguages(actor.ID)
+		out["tmdb_language"] = langs.TMDB
+		out["wikipedia_language"] = langs.Wikipedia
 		if s.Enabled("video") {
 			out["tmdb_configured"] = s.st.Setting("tmdb_token") != ""
 		}
@@ -146,7 +160,9 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		out["version"] = s.version
 		out["timezone"] = s.st.UserLocation(actor.ID).String()
 	}
-	if s.Enabled("music") && strings.TrimSpace(r.URL.Query().Get("user")) != "" && target != nil {
+	if videoProfile && target != nil {
+		out["viewing"] = map[string]any{"username": target.Username, "module": "video"}
+	} else if s.Enabled("music") && name != "" && target != nil {
 		n, _ := s.st.ListenCount(r.Context(), target.ID)
 		out["viewing"] = map[string]any{
 			"username": target.Username,
@@ -743,6 +759,25 @@ func (s *Server) handleArtist(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// The shared artist response is cached per profile. A biography override
+// belongs to the viewer, including when browsing another user's profile.
+func (s *Server) handleBiography(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	id, ok := pathID(r)
+	if !ok {
+		apiError(w, 400, "bad id")
+		return
+	}
+	uid := actorFrom(r).ID
+	a, err := s.st.Artist(r.Context(), uid, id)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	lang := s.st.UserLanguages(uid).Wikipedia
+	writeJSON(w, 200, s.enr.Biography(r.Context(), a, lang))
+}
+
 func (s *Server) handleArtistTracks(w http.ResponseWriter, r *http.Request) {
 	u := targetFrom(r)
 	id, ok := pathID(r)
@@ -1041,18 +1076,25 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
+	langs := s.st.UserLanguages(u.ID)
 	out := map[string]any{
-		"username":          u.Username,
-		"timezone":          u.Timezone,
-		"home_module":       s.homeModule(u.ID),
-		"public":            boolFlag(u.Public),
-		"password_set":      u.PasswordSet(),
-		"is_admin":          u.IsAdmin,
-		"multi_user":        s.st.UserCount() > 1,
-		"lastfm_configured": s.st.Setting("lastfm_key") != "",
-		relay.KeyEnabled:    boolFlag(u.RelayEnabled),
-		relay.KeyURL:        u.RelayURL,
-		relay.KeyToken:      u.RelayToken,
+		"wikipedia_language": langs.Wikipedia,
+		"tmdb_language":      langs.TMDB,
+		"wikipedia_default":  s.st.Setting("wiki_lang"),
+		"username":           u.Username,
+		"timezone":           u.Timezone,
+		"home_module":        s.homeModule(u.ID),
+		"public":             boolFlag(u.Public),
+		"password_set":       u.PasswordSet(),
+		"is_admin":           u.IsAdmin,
+		"multi_user":         s.st.UserCount() > 1,
+		"lastfm_configured":  s.st.Setting("lastfm_key") != "",
+		relay.KeyEnabled:     boolFlag(u.RelayEnabled),
+		relay.KeyURL:         u.RelayURL,
+		relay.KeyToken:       u.RelayToken,
+	}
+	if s.video != nil {
+		out["video_public"] = boolFlag(s.video.Public(u.ID))
 	}
 	if u.IsAdmin {
 		for _, k := range serverSettingKeys {
@@ -1113,6 +1155,24 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// Validate personal fields before applying.
+	wiki, tmdb := body["wikipedia_language"], body["tmdb_language"]
+	if wiki != nil {
+		*wiki = strings.ToLower(strings.TrimSpace(*wiki))
+		if *wiki != "" && !wikiLangRe.MatchString(*wiki) {
+			apiError(w, 400, "Invalid Wikipedia language code")
+			return
+		}
+	}
+	if tmdb != nil {
+		*tmdb = strings.ToLower(strings.TrimSpace(*tmdb))
+		if *tmdb != "" && !tmdbLangRe.MatchString(*tmdb) {
+			apiError(w, 400, "Use a TMDB language such as de or de-DE")
+			return
+		}
+		if lang, region, ok := strings.Cut(*tmdb, "-"); ok {
+			*tmdb = lang + "-" + strings.ToUpper(region)
+		}
+	}
 	if home := body["home_module"]; home != nil && !s.Enabled(*home) {
 		apiError(w, 400, "Choose an enabled diary")
 		return
@@ -1161,6 +1221,16 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if wiki != nil || tmdb != nil {
+		refresh := s.video != nil && tmdb != nil && s.st.UserLanguages(u.ID).TMDB != *tmdb
+		if err := s.st.SetUserLanguages(u.ID, wiki, tmdb); err != nil {
+			serverError(w, err)
+			return
+		}
+		if refresh {
+			s.video.WakeCalendar()
+		}
+	}
 	if home := body["home_module"]; home != nil {
 		if err := s.st.SetUserHome(u.ID, *home); err != nil {
 			serverError(w, err)
@@ -1175,6 +1245,12 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if v, ok := body["public"]; ok && v != nil {
 		if err := s.st.SetUserPublic(u.ID, strings.TrimSpace(*v) == "1"); err != nil {
+			serverError(w, err)
+			return
+		}
+	}
+	if v := body["video_public"]; s.video != nil && v != nil {
+		if err := s.video.SetPublic(u.ID, strings.TrimSpace(*v) == "1"); err != nil {
 			serverError(w, err)
 			return
 		}

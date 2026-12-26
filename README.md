@@ -14,7 +14,7 @@ go build -o musicdiary .
 ```
 
 On first start with music enabled an API token is printed. More tokens, passwords, users, API keys,
-time zones and per-user public profiles (`/u/<username>`) are managed under **Settings**.
+time zones and per-user public profiles are managed under **Settings**.
 
 CLI helpers (pass `-user <name>` to target a specific user):
 
@@ -29,6 +29,25 @@ musicdiary user admin alice on              # grant or revoke admin role
 ```
 
 Environment: `MD_LISTEN`, `MD_DATA`, `MD_MODULES`, `MD_TZ`, `MD_USER`, `MD_LASTFM_KEY`, `MD_FANART_KEY`, `MD_TMDB_TOKEN`.
+
+### Metadata languages
+
+Each user can set two independent preferences under **Settings → General**.
+Choose a suggested code or type one directly. The interface stays in English.
+
+- **Wikipedia language** selects artist biographies and article links.
+  Use the Wikipedia edition code, for example `de`. Missing editions fall
+  back to English. Clear the field to use the administrator's default.
+  Translations are cached by artist and language for 30 days. Opening an
+  older artist record may also require a MusicBrainz lookup for its Wikidata link.
+- **TMDB language** controls searches, titles, overviews, artwork and
+  episode guides where translations are available. Use a language such as
+  `de` or a language and region such as `pt-BR`. Clear it for the original
+  English default. This follows [TMDB's language format](https://developer.themoviedb.org/docs/languages).
+  Changing the language preserves imported titles and watch history.
+  Guides are cached separately by language. Open TV progress or use
+  **Calendar → Refresh dates** to populate the new language. Automatic
+  calendar refresh picks up the change if you have enabled it.
 
 ### Diary modules
 
@@ -52,10 +71,22 @@ link are hidden. Use `-modules video` to run only Movies & TV. Disabling a
 module preserves its data and the user's preference. Deleting a user removes
 their data across all modules.
 
-The combined timeline and video pages are account-only. Public music profiles
-exclude watches. In single-user mode without a password, anyone who can reach
-the server can use that account, including pairing devices. Set a password
-before making the server accessible to others.
+#### Share your diary
+
+In **Settings → General**, enable sharing for music, Movies & TV, or both.
+Save to see and copy each public URL. Anyone can open a public URL without
+signing in. Uncheck the corresponding option and save to revoke access.
+
+- `/u/<username>` shows the music profile and excludes watches.
+- `/u/<username>/video` shows watched movies and episodes, dates in the
+  owner's time zone, and viewing totals. Visitors can search the history,
+  browse movies and shows, and select a title to see repeat watches.
+  Posters come from the local TMDB cache. Video sharing starts off.
+
+The combined timeline, watchlist, collection, ratings, tracking preferences
+and resume points remain account-only. **Set a password before sharing.**
+In single-user mode without a password, anyone who can reach the server
+has full access to the account, including device pairing.
 
 #### Organize your viewing
 
