@@ -15,7 +15,7 @@ const watchTimeText = t => !t.seconds && t.untimed ? '—' : fmtDurText(t.second
 function runtimeNote(refs, untimed) {
   const count = missingRuntimes(refs).length;
   return html`<div class="runtime-note muted small" role="status">
-    ${!ME.tmdb_configured ? html`<a href="/settings?module=video">Connect TMDB</a> for watch time, genres and posters.`
+    ${!ME.tmdb_configured ? html`<a href="/settings/video?module=video">Connect TMDB</a> for watch time, genres and posters.`
       : count > autoLookups ? html`Running times are missing for ${plural(count, 'title')}. <button class="ghost small" data-lookup>Look them up</button>`
       : count ? 'Looking up running times…'
       : untimed ? `Watch time leaves out ${plural(untimed, 'play')} with an unknown running time.` : ''}

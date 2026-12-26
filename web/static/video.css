@@ -6,8 +6,6 @@
 .title-details:hover, .video-rating { color: var(--accent); }
 .video-poster img { width: 42px; height: 63px; border-radius: 4px; object-fit: cover; }
 .video-credits { margin-top: 24px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-#f-tmdb { max-width: 650px; }
-#f-tmdb .row { margin-top: 14px; }
 #tmdb-results { flex-basis: 100%; }
 #tmdb-results:empty { display: none; }
 #tmdb-results img { width: 30px; border-radius: 3px; }
@@ -226,8 +224,6 @@ body[data-module=video] .primary:hover { background: #10695f; }
 }
 
 /* TV progress */
-#f-video-prefs { display: grid; gap: 8px; max-width: 650px; margin: 20px 0 28px; }
-#f-video-prefs .muted { margin: 0 0 8px 22px; }
 .progress-note { margin-top: 12px; }
 .progress-note a, .show-next { color: var(--accent); }
 .show-progress {

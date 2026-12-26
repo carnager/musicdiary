@@ -35,8 +35,8 @@ Environment: `MD_LISTEN`, `MD_DATA`, `MD_BACKUPS`, `MD_MODULES`, `MD_TZ`, `MD_US
 
 **Listens** and **Watch history** work alike. Search them, choose a period or
 type, and sort by newest or oldest. The export buttons download exactly what the
-page is showing, as CSV or JSON. The combined diary has the same tools
-apart from export. Dates and times use the time zone of your account.
+page is showing, as CSV or JSON. The **All entries** view of the
+[Journal](#diary-modules) has the same tools apart from export. Dates and times use the time zone of your account.
 
 - Point at an entry and use the pencil to edit it, or the bin to delete it. For
   a watch that is its date, for a listen also the artist, track and album.
@@ -84,7 +84,8 @@ gunzip -c musicdiary-20260101-030000.db.gz > /path/to/data/musicdiary.db
 
 ### Metadata languages
 
-Each user can set two independent preferences under **Settings → General**.
+Each user can set two independent preferences, the first under
+**Settings → Music** and the second under **Settings → Movies & TV**.
 Choose a suggested code or type one directly. The interface stays in English.
 
 - **Wikipedia language** selects artist biographies and article links.
@@ -117,15 +118,18 @@ navigation and search. On small screens open the menu to switch. Choose
 after login. Music is the initial default. Direct links still open the
 requested page, including after signing in.
 
-[Combined diary](http://127.0.0.1:8421/diary) shows watches and listens in
-date order. With only one module enabled the switcher and combined diary
-link are hidden. Use `-modules video` to run only Movies & TV. Disabling a
+[Journal](http://127.0.0.1:8421/diary) puts both together, one block for each
+day: what you watched, and how much you listened to with the main artists and
+albums. Open a day for its full list. **All entries** shows every listen and
+watch on its own row to search, filter, select and edit. The menu item appears
+once you have both listens and watches. With only one module enabled the
+switcher is hidden too. Use `-modules video` to run only Movies & TV. Disabling a
 module preserves its data and the user's preference. Deleting a user removes
 their data across all modules.
 
 #### Share your diary
 
-In **Settings → General**, enable sharing for music, Movies & TV, or both.
+In **Settings → Sharing**, enable sharing for music, Movies & TV, or both.
 Save to see and copy each public URL. Anyone can open a public URL without
 signing in. Uncheck the corresponding option and save to revoke access.
 
@@ -137,7 +141,7 @@ signing in. Uncheck the corresponding option and save to revoke access.
   **Also show what I’m watching now** is a separate opt-in for the live
   title and episode. Playback percentages stay private.
 
-The combined timeline, watchlist, collection, ratings, tracking preferences
+The journal, watchlist, collection, ratings, tracking preferences
 and resume points remain account-only. **Set a password before sharing.**
 In single-user mode without a password, anyone who can reach the server
 has full access to the account, including device pairing.
@@ -266,7 +270,8 @@ paired device's bearer token. Music API tokens are separate.
   and episodes grouped by show and season. Removing a title this way removes
   all its watches. The diary UI can delete individual watches.
 
-A stop at 80% or higher records a watch and clears its resume point. Earlier
+**Now watching** starts with `/scrobble/start` and ends with a pause or stop.
+Resume points alone never count as live. A stop at 80% or higher records a watch and clears its resume point. Earlier
 stops save progress. Repeated completion reports for the same movie or episode
 return HTTP 409 until ten minutes after the last report. They keep the first
 watch date and time. A new start below 80% followed by a completion more
@@ -292,7 +297,7 @@ With video enabled, open **Movies & TV → Import & export** and drop or select 
 history pages, playback positions, watchlist entries, movie/show/episode
 ratings and collected movies and episodes. The **Watchlist**, **Ratings**
 and **Collection** tabs show the imported lists. Only completed watches
-appear on the combined timeline.
+appear in the journal.
 
 The server receives the entire archive. It reads supported entries in memory
 and ignores profile, account and social files. Uploads are limited to 32 MiB,
@@ -327,10 +332,10 @@ can remain separate.
 
 #### TMDB metadata and artwork
 
-Under **Settings → Movies & TV**, an administrator can save a
+Under **Settings → Metadata**, an administrator can save a
 [TMDB API read access token or API key](https://www.themoviedb.org/settings/api).
 Alternatively, set `MD_TMDB_TOKEN` on startup to fill an empty credential.
-Remove it from the environment before disabling TMDB permanently in Settings.
+Remove it from the environment before disconnecting TMDB permanently in Settings.
 The server stores the credential in the local database and never returns it
 through the settings API.
 
@@ -450,7 +455,7 @@ Scrobbler, Web Scrobbler, multi-scrobbler, mpdscribble, …) at
 
 ### Relaying to ListenBrainz
 
-Under **Settings → Relay to ListenBrainz**, enter your ListenBrainz user token
+Under **Settings → Music**, enter your ListenBrainz user token
 and switch on relaying. Every scrobble and now-playing update that reaches
 musicdiary (ListenBrainz API or native API) is then forwarded to
 listenbrainz.org, or to another ListenBrainz-compatible server if you set one.
@@ -511,6 +516,8 @@ POST   /api/imports/lastfm         {"user","listens","loved","incremental"}
 POST   /api/imports/listenbrainz   {"user","token","listens","loved","incremental"}
 POST   /api/imports/file           multipart "file"
 GET    /api/imports                DELETE /api/imports/{id}
+GET    /api/diary                  listens and watches together  ?period&q&kind&order&limit&before
+GET    /api/diary/days             one summary for each day      ?period&order&before
 GET|PUT /api/settings, GET|POST|DELETE /api/tokens
 GET|POST /api/users, PUT|DELETE /api/users/{id}   admin user management
 GET|POST /api/backups, GET /api/backups/{name}    admin database backups

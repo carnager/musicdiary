@@ -1314,7 +1314,7 @@ async function pageImport(view) {
     <div class="grid-3">
       <form class="card" id="f-lfm">
         <div class="src-head"><div class="src-logo lfm">fm</div><div><h3>Last.fm</h3><div class="faint small">Scrobbles and loved tracks</div></div></div>
-        ${hasLfm ? '' : html`<div class="notice" style="margin-bottom:14px"><span>Needs a Last.fm API key${settings.is_admin ? html`, see <a href="/settings">Settings</a>` : ' configured by an admin'}.</span></div>`}
+        ${hasLfm ? '' : html`<div class="notice" style="margin-bottom:14px"><span>Needs a Last.fm API key${settings.is_admin ? html`, see <a href="/settings/metadata?module=music">Settings</a>` : ' configured by an admin'}.</span></div>`}
         <label class="field">Last.fm username<input type="text" name="user" required value="${store.get('md-lfm-user', '')}"></label>
         <div class="row wrap" style="margin:14px 0">
           <label class="check"><input type="checkbox" name="listens" checked> Scrobbles</label>

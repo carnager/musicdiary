@@ -28,7 +28,7 @@ const videoModule = {
     [/^\/video\/calendar$/, 'calendar', (v, q) => pageVideoCalendar(v, q)],
     [/^\/video\/movies$/, 'movies', (v, q) => pageVideoList(v, 'movies', q)],
     [/^\/video\/shows$/, 'shows', (v, q) => pageVideoList(v, 'shows', q)],
-    [/^\/video\/history$/, 'history', (v, q) => pageDiary(v, q, true)],
+    [/^\/video\/history$/, 'history', (v, q) => pageEntries(v, q, true)],
     ...['watchlist', 'collection', 'ratings'].map(list =>
       [new RegExp('^/video/' + list + '$'), list, (v, q) => pageVideoList(v, list, q)]),
     [/^\/video\/stats$/, 'stats', (v, q) => pageVideoStats(v, q)],
@@ -484,7 +484,8 @@ function setupTMDB(view, onProgress) {
     if (!art.classList.contains('video-art')) { enrichCard(art, d); return; }
     const title = $('.title-details', row);
     title.textContent = tmdbLabel(title.textContent, d);
-    if (d.episode) $('.diary-title .muted', row).textContent = d.episode;
+    const detail = $('.diary-title .muted', row);
+    if (d.episode && detail) detail.textContent = d.episode;
     if (d.image) {
       const img = new Image();
       img.alt = '';

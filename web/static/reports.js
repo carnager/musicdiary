@@ -236,7 +236,7 @@ function badgeBuilder(view, q, cfg) {
       <div class="card">
         <h3>Public profile required</h3>
         <p class="muted" style="margin:8px 0 16px">${cfg.privateText}</p>
-        ${canEdit() ? html`<div class="row wrap"><button class="primary" id="make-pub">${cfg.publishLabel}</button><a class="btn" href="/settings">Open Settings</a></div>` : ''}
+        ${canEdit() ? html`<div class="row wrap"><button class="primary" id="make-pub">${cfg.publishLabel}</button><a class="btn" href="${settingsURL('sharing')}">Open Settings</a></div>` : ''}
       </div>`.s;
     const mp = $('#make-pub', view);
     mp && mp.addEventListener('click', async () => {

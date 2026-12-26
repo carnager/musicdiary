@@ -63,6 +63,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/backups/{name}", s.sysAdmin(s.handleBackupFile))
 
 	m.HandleFunc("GET /api/diary", s.account(s.handleDiary))
+	m.HandleFunc("GET /api/diary/days", s.account(s.handleJournal))
 	m.HandleFunc("GET /api/", http.NotFound)
 	m.HandleFunc("GET /trakt/", http.NotFound)
 	m.HandleFunc("GET /1/", http.NotFound)
@@ -155,6 +156,8 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		if s.Enabled("music") {
 			n, _ := s.st.ListenCount(r.Context(), actor.ID)
 			out["listens"] = n
+			// The journal is worth a menu item once there is something to combine.
+			out["journal"] = n > 0 && s.video != nil && s.video.HasWatches(r.Context(), actor.ID)
 		}
 		out["modules"] = s.modules
 		out["home_module"] = s.homeModule(actor.ID)

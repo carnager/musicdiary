@@ -320,11 +320,11 @@ async function pageVideoCalendar(view, q) {
     ${ME.tmdb_configured && data.pending.length ? html`<button class="primary" data-sync>Refresh dates</button>` : ''}
     </div>
     <div class="calendar-notice muted small" role="status">
-      ${!ME.tmdb_configured ? html`<a href="/settings?module=video">Connect TMDB in Settings</a> for release dates and season guides.`
+      ${!ME.tmdb_configured ? html`<a href="/settings/video?module=video">Connect TMDB in Settings</a> for release dates and season guides.`
         : data.pending.length ? 'Refresh dates to look up ' + plural(data.pending.length,'title') + ' on TMDB. Saved dates stay available between refreshes.'
         : data.tracked ? 'Release dates up to date for ' + plural(data.tracked, 'title') + '.' : 'Add a movie or series to your watchlist to start tracking dates.'}
     </div>
-    ${ME.tmdb_configured ? html`<a class="small" href="/settings?module=video">${prefs.auto_calendar ? 'Automatic refresh is on' : 'Set up automatic refresh'}</a>` : ''}
+    ${ME.tmdb_configured ? html`<a class="small" href="/settings/video?module=video">${prefs.auto_calendar ? 'Automatic refresh is on' : 'Set up automatic refresh'}</a>` : ''}
     <div class="row wrap calendar-nav"><h2>${monthFmt.format(pivot(0))}</h2><span class="muted small">${plural(data.events.length,'release')}</span><span class="spacer"></span>
       <a class="btn small" href="/video/calendar">Today</a>
       <a class="icon-btn" href="${url(-1)}" aria-label="Previous month">${raw(icons.left)}</a>

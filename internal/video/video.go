@@ -230,6 +230,11 @@ func (v *Module) Feed(ctx context.Context, q diary.Query) ([]diary.Event, map[st
 	return events, totals, nil
 }
 
+func (v *Module) HasWatches(ctx context.Context, userID int64) (found bool) {
+	v.st.DB().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM video_history WHERE user_id=?)`, userID).Scan(&found)
+	return
+}
+
 // follows reports whether r comes after the page cursor in feed order.
 func (r *record) follows(q diary.Query) bool {
 	if r.at != q.Before {

@@ -217,7 +217,8 @@ async function deleteEntries(entries, question) {
 // Reload the page after a change without losing the reader's place.
 function refresh() {
   const season = $('.season-tabs [aria-current]')?.dataset.seasonNumber;
-  return render({ rows: $$('#view [data-entry]').length, y: scrollY, season });
+  const days = $$('#view .journal-day');
+  return render({ rows: $$('#view [data-entry]').length, days: days.length, open: days.filter(d => d.classList.contains('open')).map(d => d.dataset.day), y: scrollY, season });
 }
 
 document.addEventListener('click', e => {
@@ -320,6 +321,7 @@ function bindSelect(root, box, actions) {
 // page describes one diary:
 //   title, search            heading, and what the search field looks for
 //   summary(data)            text below the heading
+//   views                    optional buttons that switch the layout
 //   url(params), logs        address of the page data; [label, action] buttons
 //   period                   range shown when none is in the address
 //   row(entry), entries(data), cursor(data, params)
@@ -328,6 +330,8 @@ function bindSelect(root, box, actions) {
 //   observe                  called with the view, returns a function to call for new rows
 async function historyPage(view, q, page) {
   const params = new URLSearchParams(q);
+  // The sidebar link carries the open module for its colours and menu only.
+  params.delete('module');
   if (!params.has('period') && !params.has('from') && !params.has('to')) params.set('period', page.period);
   const exportParams = new URLSearchParams(params);
   const wanted = view._keep?.rows || 0;
@@ -357,7 +361,7 @@ async function historyPage(view, q, page) {
         <button class="btn">Search</button>
         ${searching || asc ? html`<button type="reset" class="ghost">Clear</button>` : ''}
       </form>
-      <div class="row">${selectButton()}
+      <div class="row wrap">${page.views}${selectButton()}
         ${page.exports ? html`<span class="row export-links"><span class="muted small">Export</span>${page.exports(exportParams).map(([label, href]) => html`<a class="btn ghost small" download href="${href}">${label}</a>`)}</span>` : ''}</div>
     </div>
     <div class="history-list"></div>
@@ -376,33 +380,36 @@ async function historyPage(view, q, page) {
     next = page.cursor(data, params);
     if (next) return;
     if (box.childElementCount) end.innerHTML = `<span class="faint">${asc ? 'No newer entries.' : 'No older entries.'}</span>`;
-    else end.outerHTML = (searching || range.period !== 'all' || page.banner?.(first) ? empty('No matching entries', html`<a href="${location.pathname}?period=all">Show everything</a>`) : page.empty).s;
+    else end.outerHTML = (searching || range.period !== 'all' || page.banner?.(first) ? empty('No matching entries', html`<a href="${location.pathname}?${q.get('view') ? 'view=list&' : ''}period=all">Show everything</a>`) : page.empty).s;
   }
   add(first);
   while (next && $$('[data-entry]', box).length < wanted) add(await load());
 
-  let busy = false;
+  onEnd(view, end, () => !!next, async () => { add(await load()); observe?.(); });
+}
+
+// Load more whenever the end of the list comes close to the screen.
+function onEnd(view, end, pending, load) {
+  let busy = false, failed = false;
   async function more() {
-    if (busy || !next) return;
+    if (busy || failed || !pending()) return;
     busy = true;
-    try {
-      add(await load());
-      observe?.();
-    } catch (err) {
-      next = null;
+    try { await load(); }
+    catch (err) {
+      failed = true;
       toast(err.message, true);
       end.innerHTML = '<button class="btn">Try again</button>';
       $('button', end).onclick = () => refresh();
     }
     busy = false;
-    if (next && end.isConnected && end.getBoundingClientRect().top < innerHeight + 400) more();
+    if (end.isConnected && end.getBoundingClientRect().top < innerHeight + 400) more();
   }
   const attach = view._afterAttach;
   view._afterAttach = () => {
     attach?.();
     const cleanup = currentCleanup;
     const visible = new IntersectionObserver(es => es.some(e => e.isIntersecting) && more(), { rootMargin: '600px' });
-    if (next) visible.observe(end);
+    if (pending()) visible.observe(end);
     currentCleanup = () => { visible.disconnect(); cleanup?.(); };
   };
 }

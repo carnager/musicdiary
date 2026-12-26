@@ -67,7 +67,7 @@ function progressOverview(shows) {
       ${statCard('Catch-up time', known ? catchUpTime(sum('minutes'), unknown) : '—')}
     </div>
     <div class="progress-note muted small">
-      ${!ME.tmdb_configured ? html`<a href="/settings?module=video">Connect TMDB</a> for episode counts, air dates and catch-up times.`
+      ${!ME.tmdb_configured ? html`<a href="/settings/video?module=video">Connect TMDB</a> for episode counts, air dates and catch-up times.`
         : missing ? html`${plural(missing,'show')} with missing or older guides. Totals use available dates. <a href="/video/calendar">Refresh dates</a>` : ''}
       ${unknown ? 'Runtime missing for ' + plural(unknown,'episode') + '.' : ''}
     </div>`;
