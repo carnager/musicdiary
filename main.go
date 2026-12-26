@@ -62,7 +62,7 @@ Flags:
 `, version)
 	flag.PrintDefaults()
 	fmt.Fprint(os.Stderr, `
-Environment: MD_LISTEN, MD_DATA, MD_TZ, MD_USER, MD_LASTFM_KEY, MD_FANART_KEY
+Environment: MD_LISTEN, MD_DATA, MD_MODULES, MD_TZ, MD_USER, MD_LASTFM_KEY, MD_FANART_KEY, MD_TMDB_TOKEN
 `)
 }
 
@@ -82,6 +82,7 @@ func resolveCLIUser(st *store.Store, name string) *store.User {
 }
 
 func main() {
+	modules := flag.String("modules", env("MD_MODULES", "music"), "enabled diary modules (music,video)")
 	listen := flag.String("listen", env("MD_LISTEN", ":8420"), "listen address")
 	dataDir := flag.String("data", env("MD_DATA", defaultDataDir()), "data directory (database and image cache)")
 	tz := flag.String("tz", env("MD_TZ", ""), "default time zone for statistics (default: system)")
@@ -101,7 +102,7 @@ func main() {
 	defer st.Close()
 
 	// Seed server-wide API keys from the environment.
-	for k, e := range map[string]string{"lastfm_key": "MD_LASTFM_KEY", "fanart_key": "MD_FANART_KEY"} {
+	for k, e := range map[string]string{"lastfm_key": "MD_LASTFM_KEY", "fanart_key": "MD_FANART_KEY", "tmdb_token": "MD_TMDB_TOKEN"} {
 		if v := os.Getenv(e); v != "" && st.Setting(k) == "" {
 			st.SetSetting(k, v)
 		}
@@ -134,7 +135,7 @@ func main() {
 	}
 	switch cmd {
 	case "serve":
-		serve(st, *listen, *dataDir)
+		serve(st, *listen, *dataDir, *modules)
 	case "token":
 		u := resolveCLIUser(st, *cliUser)
 		name := "cli"
@@ -257,29 +258,36 @@ func userCLI(st *store.Store, args []string) {
 	}
 }
 
-func serve(st *store.Store, listen, dataDir string) {
+func serve(st *store.Store, listen, dataDir, modules string) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	st.MarkInterruptedJobs()
-	if def, err := st.DefaultUser(); err == nil && st.UserCount() == 1 {
-		if ts, _ := st.Tokens(def.ID); len(ts) == 0 {
-			tok, err := st.CreateToken(def.ID, "default")
-			if err == nil {
-				log.Printf("created API token for scrobblers (%s): %s", def.Username, tok)
+	enr := enrich.New(st, filepath.Join(dataDir, "images"))
+	imp := importer.NewManager(st, enr.Wake)
+	rel := relay.New(st)
+
+	static, _ := fs.Sub(web.FS, "static")
+	handler, err := server.New(st, enr, imp, rel, static, version, filepath.Join(dataDir, "tmp"), modules)
+	if err != nil {
+		log.Fatal(err)
+	}
+	handler.StartModuleWorkers(ctx)
+	if handler.Enabled("music") {
+		go enr.Run(ctx)
+		go rel.Run(ctx)
+		st.MarkInterruptedJobs()
+		if def, err := st.DefaultUser(); err == nil && st.UserCount() == 1 {
+			if ts, _ := st.Tokens(def.ID); len(ts) == 0 {
+				tok, err := st.CreateToken(def.ID, "default")
+				if err == nil {
+					log.Printf("created API token for scrobblers (%s): %s", def.Username, tok)
+				}
 			}
 		}
 	}
-	enr := enrich.New(st, filepath.Join(dataDir, "images"))
-	go enr.Run(ctx)
-	imp := importer.NewManager(st, enr.Wake)
-	rel := relay.New(st)
-	go rel.Run(ctx)
-
-	static, _ := fs.Sub(web.FS, "static")
 	srv := &http.Server{
 		Addr:              listen,
-		Handler:           server.New(st, enr, imp, rel, static, version, filepath.Join(dataDir, "tmp")),
+		Handler:           handler,
 		ReadHeaderTimeout: 15 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}

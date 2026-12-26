@@ -134,6 +134,9 @@ func requestToken(r *http.Request) string {
 }
 
 func (s *Server) tokenUser(r *http.Request) *store.User {
+	if !s.Enabled("music") {
+		return nil
+	}
 	uid, ok := s.st.ValidToken(requestToken(r))
 	if !ok {
 		return nil
@@ -179,6 +182,9 @@ func (s *Server) resolveActor(r *http.Request) (u *store.User, byToken bool) {
 func (s *Server) resolveReadTarget(r *http.Request, actor *store.User) (*store.User, int, string) {
 	reqUser := strings.TrimSpace(r.URL.Query().Get("user"))
 	if reqUser != "" {
+		if !s.Enabled("music") {
+			return nil, 404, "user not found"
+		}
 		u, err := s.st.UserByUsername(reqUser)
 		if err == nil && (u.Public || (actor != nil && actor.ID == u.ID)) {
 			return u, 0, ""

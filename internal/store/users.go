@@ -283,3 +283,18 @@ func (s *Store) DeleteUser(ctx context.Context, userID int64) error {
 		return err
 	})
 }
+
+// Keep preferences when a module is temporarily disabled.
+func (s *Store) UserHome(userID int64) string {
+	var module string
+	s.db.QueryRow("SELECT module FROM user_home WHERE user_id=?", userID).Scan(&module)
+	return module
+}
+
+func (s *Store) SetUserHome(userID int64, module string) error {
+	return s.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO user_home(user_id,module) VALUES(?,?)
+   ON CONFLICT(user_id) DO UPDATE SET module=excluded.module`, userID, module)
+		return err
+	})
+}

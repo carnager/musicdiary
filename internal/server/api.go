@@ -44,6 +44,24 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/login", s.handleLogin)
 	m.HandleFunc("POST /api/logout", s.handleLogout)
 
+	// shared account settings
+	m.HandleFunc("GET /api/settings", s.account(s.handleSettings))
+	m.HandleFunc("PUT /api/settings", s.account(s.handleSaveSettings))
+	// user management (admin-only)
+	m.HandleFunc("GET /api/users", s.sysAdmin(s.handleUsers))
+	m.HandleFunc("POST /api/users", s.sysAdmin(s.handleCreateUser))
+	m.HandleFunc("PUT /api/users/{id}", s.sysAdmin(s.handleUpdateUser))
+	m.HandleFunc("DELETE /api/users/{id}", s.sysAdmin(s.handleDeleteUser))
+
+	m.HandleFunc("GET /api/diary", s.account(s.handleDiary))
+	m.HandleFunc("GET /api/", http.NotFound)
+	m.HandleFunc("GET /trakt/", http.NotFound)
+	m.HandleFunc("GET /1/", http.NotFound)
+	m.HandleFunc("GET /", s.serveStatic)
+}
+
+func (s *Server) musicRoutes() {
+	m := s.mux
 	// listens
 	m.HandleFunc("GET /api/listens", s.read(s.handleListens))
 	m.HandleFunc("POST /api/listens", s.write(s.handleAddListens))
@@ -84,9 +102,6 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/imports/file", s.account(s.handleImportFile))
 	m.HandleFunc("DELETE /api/imports/{id}", s.account(s.handleCancelImport))
 
-	// settings & tokens & relay (per-user; server-wide keys require admin)
-	m.HandleFunc("GET /api/settings", s.account(s.handleSettings))
-	m.HandleFunc("PUT /api/settings", s.account(s.handleSaveSettings))
 	m.HandleFunc("GET /api/tokens", s.account(s.handleTokens))
 	m.HandleFunc("POST /api/tokens", s.account(s.handleCreateToken))
 	m.HandleFunc("DELETE /api/tokens/{token}", s.account(s.handleDeleteToken))
@@ -97,18 +112,11 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/relay/retry", s.account(s.handleRelayRetry))
 	m.HandleFunc("DELETE /api/relay/queue", s.account(s.handleRelayClear))
 
-	// user management (admin-only)
-	m.HandleFunc("GET /api/users", s.sysAdmin(s.handleUsers))
-	m.HandleFunc("POST /api/users", s.sysAdmin(s.handleCreateUser))
-	m.HandleFunc("PUT /api/users/{id}", s.sysAdmin(s.handleUpdateUser))
-	m.HandleFunc("DELETE /api/users/{id}", s.sysAdmin(s.handleDeleteUser))
-
 	// images & public badges
 	m.HandleFunc("GET /img/{kind}/{id}", s.handleImage)
 	m.HandleFunc("GET /u/{user}/badge/{spec}", s.handleBadge)
 
 	s.lbRoutes()
-	m.HandleFunc("GET /", s.serveStatic)
 }
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
@@ -121,17 +129,24 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		"can_read":      target != nil,
 	}
 	if actor != nil {
-		n, _ := s.st.ListenCount(r.Context(), actor.ID)
+		if s.Enabled("music") {
+			n, _ := s.st.ListenCount(r.Context(), actor.ID)
+			out["listens"] = n
+		}
+		out["modules"] = s.modules
+		out["home_module"] = s.homeModule(actor.ID)
+		if s.Enabled("video") {
+			out["tmdb_configured"] = s.st.Setting("tmdb_token") != ""
+		}
 		out["password_set"] = actor.PasswordSet()
 		out["multi_user"] = s.st.UserCount() > 1
 		out["username"] = actor.Username
 		out["is_admin"] = actor.IsAdmin
 		out["public"] = actor.Public
 		out["version"] = s.version
-		out["listens"] = n
 		out["timezone"] = s.st.UserLocation(actor.ID).String()
 	}
-	if strings.TrimSpace(r.URL.Query().Get("user")) != "" && target != nil {
+	if s.Enabled("music") && strings.TrimSpace(r.URL.Query().Get("user")) != "" && target != nil {
 		n, _ := s.st.ListenCount(r.Context(), target.ID)
 		out["viewing"] = map[string]any{
 			"username": target.Username,
@@ -1010,7 +1025,7 @@ func (s *Server) handleCancelImport(w http.ResponseWriter, r *http.Request) {
 
 // ---- settings --------------------------------------------------------------
 
-var serverSettingKeys = []string{"lastfm_key", "fanart_key", "wiki_lang", "enrich_disabled"}
+var serverSettingKeys = []string{"lastfm_key", "fanart_key", "wiki_lang", "enrich_disabled", "tmdb_token"}
 
 func boolFlag(b bool) string {
 	if b {
@@ -1029,6 +1044,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{
 		"username":          u.Username,
 		"timezone":          u.Timezone,
+		"home_module":       s.homeModule(u.ID),
 		"public":            boolFlag(u.Public),
 		"password_set":      u.PasswordSet(),
 		"is_admin":          u.IsAdmin,
@@ -1040,6 +1056,10 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if u.IsAdmin {
 		for _, k := range serverSettingKeys {
+			if k == "tmdb_token" {
+				out["tmdb_configured"] = s.st.Setting(k) != ""
+				continue
+			}
 			out[k] = s.st.Setting(k)
 		}
 	}
@@ -1066,6 +1086,10 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if v := body["tmdb_token"]; v != nil && (len(*v) > 4096 || strings.ContainsAny(*v, "\r\n")) {
+		apiError(w, 400, "Invalid TMDB credential")
+		return
+	}
 	// Validate password change before mutating any settings.
 	if pw, ok := body["password"]; ok && pw != nil {
 		if len(*pw) > maxPasswordLen {
@@ -1089,6 +1113,10 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// Validate personal fields before applying.
+	if home := body["home_module"]; home != nil && !s.Enabled(*home) {
+		apiError(w, 400, "Choose an enabled diary")
+		return
+	}
 	if v, ok := body["timezone"]; ok && v != nil {
 		val := strings.TrimSpace(*v)
 		if val != "" {
@@ -1130,6 +1158,12 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			apiError(w, 400, err.Error())
+			return
+		}
+	}
+	if home := body["home_module"]; home != nil {
+		if err := s.st.SetUserHome(u.ID, *home); err != nil {
+			serverError(w, err)
 			return
 		}
 	}

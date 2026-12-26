@@ -5,7 +5,7 @@
 pkgname=musicdiary-git
 pkgver=r2.cb762e2
 pkgrel=1
-pkgdesc='Self-hosted scrobble diary: a ListenBrainz-compatible Last.fm replacement'
+pkgdesc='Self-hosted listening and viewing diary with ListenBrainz support and Trakt imports'
 arch=('x86_64')
 url='https://github.com/carnager/musicdiary'
 license=('MIT')
@@ -24,7 +24,7 @@ sha256sums=('SKIP'
             '3472b85123dc415004cc5f6b1dbedf2caa15c4f1988555c591c843be26501c4a'
             'a5a9d36d45d3343f7d29eab061e8e89cbc6caf52a07d6bbe41c2dfcb5ab59e16'
             '0279c909f59fbde8bfc60574a926269354ca60b91aa81288db6ea1063ba5349f'
-            'c6d6747aa40ad9d3cea205ac30c813b80c8f2658ca2ff5c20ded742ed673f6e4')
+            'd0294f96a3b57f3d96c35d1156bcd149806184db38ad98fa136d48d550156283')
 
 pkgver() {
   cd musicdiary

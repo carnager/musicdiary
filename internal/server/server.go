@@ -17,13 +17,18 @@ import (
 	"sync"
 	"time"
 
+	"musicdiary/internal/diary"
 	"musicdiary/internal/enrich"
 	"musicdiary/internal/importer"
 	"musicdiary/internal/relay"
 	"musicdiary/internal/store"
+	"musicdiary/internal/video"
 )
 
 type Server struct {
+	video   *video.Module
+	modules []string
+	feeds   map[string]diary.Feed
 	st      *store.Store
 	enr     *enrich.Enricher
 	imp     *importer.Manager
@@ -56,10 +61,13 @@ type cachedBadge struct {
 	body []byte
 }
 
-func New(st *store.Store, enr *enrich.Enricher, imp *importer.Manager, rel *relay.Relay, static fs.FS, version, tmpDir string) *Server {
+func New(st *store.Store, enr *enrich.Enricher, imp *importer.Manager, rel *relay.Relay, static fs.FS, version, tmpDir, modules string) (*Server, error) {
 	s := &Server{st: st, enr: enr, imp: imp, rel: rel, static: static, version: version, tmpDir: tmpDir, mux: http.NewServeMux(), cache: map[string]cached{}, badgeCache: map[string]cachedBadge{}}
 	s.routes()
-	return s
+	if err := s.mount(modules); err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -315,12 +323,12 @@ func (s *Server) initialBodyClass(r *http.Request) string {
 	return strings.Join(cls, " ")
 }
 
-// assetVersion is a hash of the embedded app.js, theme.js and style.css, so a new
+// assetVersion is a hash of the embedded scripts and styles, so a new
 // build busts browser caches even when the version number stays the same.
 func (s *Server) assetVersion() string {
 	s.assetOnce.Do(func() {
 		h := fnv.New64a()
-		for _, f := range []string{"app.js", "theme.js", "style.css"} {
+		for _, f := range []string{"app.js", "theme.js", "style.css", "diary.js", "music.js", "video.js", "video-pages.js", "video-progress.js", "video.css"} {
 			b, _ := fs.ReadFile(s.static, f)
 			h.Write(b)
 		}

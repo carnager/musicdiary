@@ -20,6 +20,11 @@ import (
 
 func newTestServer(t *testing.T) (*Server, *store.Store) {
 	t.Helper()
+	return newModuleServer(t, "music")
+}
+
+func newModuleServer(t *testing.T, modules string) (*Server, *store.Store) {
+	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "md.db"), time.UTC)
 	if err != nil {
@@ -30,7 +35,10 @@ func newTestServer(t *testing.T) (*Server, *store.Store) {
 	imp := importer.NewManager(st, func() {})
 	rel := relay.New(st)
 	static := fstest.MapFS{"index.html": {Data: []byte("<html></html>")}}
-	srv := New(st, enr, imp, rel, static, "test", filepath.Join(dir, "tmp"))
+	srv, err := New(st, enr, imp, rel, static, "test", filepath.Join(dir, "tmp"), modules)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return srv, st
 }
 

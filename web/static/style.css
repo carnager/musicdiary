@@ -108,14 +108,14 @@ body.no-read .top-right:empty { display: none; }
 .view { padding: 28px 32px 80px; max-width: 1380px; width: 100%; margin: 0 auto; }
 
 /* ---------- search ---------- */
-.search { position: relative; flex: 1; max-width: 520px; display: flex; align-items: center; }
-.search > svg { position: absolute; left: 12px; width: 17px; height: 17px; fill: none; stroke: var(--text-3); stroke-width: 2; }
-.search input {
+.search, .video-search { position: relative; flex: 1; max-width: 520px; display: flex; align-items: center; }
+.search > svg, .video-search > svg { position: absolute; left: 12px; width: 17px; height: 17px; fill: none; stroke: var(--text-3); stroke-width: 2; }
+.search input, .video-search input[type=search] {
   width: 100%; padding: 8px 40px 8px 38px; border-radius: 6px; border: 1px solid var(--line);
   background: var(--surface); outline: none; transition: border-color .15s, box-shadow .15s;
 }
-.search input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-.search kbd {
+.search input:focus, .video-search input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.search kbd, .video-search kbd {
   position: absolute; right: 10px; font: 11px var(--mono); color: var(--text-3);
   border: 1px solid var(--line-2); border-radius: 5px; padding: 1px 6px;
 }
@@ -194,7 +194,7 @@ button.small svg, .btn.small svg { width: 14px; height: 14px; }
 .icon-btn:hover { background: var(--surface-2); color: var(--text); }
 .icon-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 label.field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--text-2); font-weight: 500; }
-textarea, input[type=text], input[type=password], input[type=url], input[type=date], input[type=datetime-local], input[type=search]:not(#search), select {
+textarea, input[type=text], input[type=password], input[type=url], input[type=date], input[type=datetime-local], input[type=search]:not(#search, .video-search input), select {
   padding: 8px 11px; border-radius: 6px; border: 1px solid var(--line-2); background: var(--bg-2);
   outline: none; transition: border-color .15s, box-shadow .15s; min-width: 0;
 }
@@ -635,7 +635,7 @@ a.mcard:hover { border-color: var(--accent); background: var(--surface-2); color
   .top .menu-btn { display: inline-grid; }
   .top { padding: 10px 16px; }
   .view { padding: 20px 16px 60px; }
-  .search kbd { display: none; }
+  .search kbd, .video-search kbd { display: none; }
   .page-title { font-size: 24px; }
   .stats, .stats.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stats .stat, .stats.cols-4 .stat { padding: 12px 14px; border-left: 1px solid var(--line); border-top: 1px solid var(--line); }
@@ -658,4 +658,53 @@ a.mcard:hover { border-color: var(--accent); background: var(--surface-2); color
   .hl-grid { grid-template-columns: 1fr; }
   .rep-hero h1 { font-size: 24px; }
   .rep-hero .in { padding: 20px; }
+}
+
+/* Diary modules */
+[hidden] { display: none !important; }
+.side { overflow-y: auto; }
+.diary-day { font-size: 12px; font-weight: 600; color: var(--text-2); }
+.diary-day { margin: 20px 0 6px; }
+.diary-row { display: flex; align-items: center; gap: 14px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.diary-row time { width: 72px; flex: none; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--text-2); }
+.diary-title { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.diary-row img, .diary-icon { width: 42px; height: 42px; border-radius: 6px; flex: none; object-fit: cover; }
+.diary-icon { display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); }
+.diary-icon.episode { color: var(--new); background: var(--new-soft); }
+.diary-icon svg { width: 23px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+#diary-more { margin: 16px auto; display: block; }
+.watch-actions { margin: 20px 0 14px; }
+.watch-form summary { cursor: pointer; font-weight: 600; color: var(--accent); }
+.watch-form form { align-items: end; margin-top: 16px; }
+.watch-form input[type=number] { width: 94px; padding: 8px; border-radius: 6px; border: 1px solid var(--line-2); background: var(--bg-2); }
+.watch-form .field { min-width: 0; max-width: 100%; }
+.watch-title { flex: 1 1 200px; }
+.watch-progress { display: grid; grid-auto-flow: column; grid-auto-columns: min(320px, 90%); gap: 12px; overflow-x: auto; }
+.watch-progress .card { display: flex; flex-direction: column; justify-content: space-between; }
+@media (min-width: 901px) { .stats.diary-stats { grid-template-columns: repeat(auto-fit,minmax(160px,1fr)); } }
+@media (max-width: 540px) {
+  .diary-row { gap: 8px; }
+  .diary-row time { width: 55px; font-size: 11px; }
+  .diary-row img, .diary-icon { width: 34px; height: 34px; }
+  .watch-actions > * { font-size: 12px; padding: 7px; }
+}
+
+#module-switch {
+  display: flex; padding: 4px; background: var(--bg); border: 1px solid var(--line);
+  border-radius: 9px; gap: 3px; margin: 0 0 18px;
+}
+#module-switch a {
+  flex: auto; padding: 7px 4px; border-radius: 6px; white-space: nowrap; text-align: center;
+  font-size: 13px; font-weight: 600; color: var(--text-2);
+}
+#module-switch a:hover { color: var(--text); }
+#module-switch a[aria-current] { color: var(--text); background: var(--surface-3); box-shadow: 0 1px 3px #0001; }
+.search, .video-search, .top-right { min-width: 0; }
+.top-right .user-pill { max-width: 22vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.top { min-height: 60px; }
+@media (max-width: 540px) {
+  .top { gap: 8px; }
+  .top-right { flex: none; }
+  .top-right .user-pill { max-width: 16vw; }
+  .top .search input, .top .video-search input[type=search] { padding-right: 6px; min-width: 0; }
 }
