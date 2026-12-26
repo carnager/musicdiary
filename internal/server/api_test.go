@@ -12,6 +12,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"musicdiary/internal/backup"
 	"musicdiary/internal/enrich"
 	"musicdiary/internal/importer"
 	"musicdiary/internal/relay"
@@ -35,7 +36,7 @@ func newModuleServer(t *testing.T, modules string) (*Server, *store.Store) {
 	imp := importer.NewManager(st, func() {})
 	rel := relay.New(st)
 	static := fstest.MapFS{"index.html": {Data: []byte("<html></html>")}}
-	srv, err := New(st, enr, imp, rel, static, "test", filepath.Join(dir, "tmp"), modules)
+	srv, err := New(st, enr, imp, rel, backup.New(st, filepath.Join(dir, "backups")), static, "test", filepath.Join(dir, "tmp"), modules)
 	if err != nil {
 		t.Fatal(err)
 	}

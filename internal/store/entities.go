@@ -92,8 +92,9 @@ func (s *Store) Album(ctx context.Context, userID, id int64) (*Album, error) {
 }
 
 // userTrackCols selects track columns scoped to ?1 (user_id).
+// Without a named index SQLite reads all listens of the user for each track.
 const userTrackCols = `t.id, t.title, a.id, t.credit,
-	coalesce((SELECT album_id FROM listens WHERE user_id=?1 AND track_id=t.id AND album_id IS NOT NULL GROUP BY album_id ORDER BY count(*) DESC LIMIT 1), 0),
+	coalesce((SELECT album_id FROM listens INDEXED BY listens_track WHERE user_id=?1 AND track_id=t.id AND album_id IS NOT NULL GROUP BY album_id ORDER BY count(*) DESC LIMIT 1), 0),
 	t.mbid, t.msid, t.duration_ms, coalesce(ut.plays, 0), ut.first_listen, ut.last_listen, ut.loved_at`
 
 func (s *Store) scanTracks(ctx context.Context, q string, args ...any) ([]Track, error) {

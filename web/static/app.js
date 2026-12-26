@@ -53,7 +53,7 @@ const dateFmt = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'sho
 const dayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 const timeFmt = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
 const monthFmt = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' });
-const fmtDate = (ts) => ts ? dateFmt.format(new Date(ts * 1000)) : '—';
+const fmtDate = (ts) => ts ? zoneFormat(ts, { day: 'numeric', month: 'short', year: 'numeric' }) : '—';
 function ago(ts) {
   const s = Date.now() / 1000 - ts;
   if (s < 60) return 'just now';
@@ -74,6 +74,8 @@ const icons = {
   refresh: '<svg viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2-4.9M19 4v4h-4"/></svg>',
   copy: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></svg>',
   close: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+  pencil: '<svg viewBox="0 0 24 24"><path d="m5 19 1-4L16.5 4.5l3 3L9 18z"/></svg>',
+  calendar: '<svg viewBox="0 0 24 24"><rect x="4" y="5.5" width="16" height="14.5" rx="2"/><path d="M8 3v4M16 3v4M4 10.5h16"/></svg>',
   plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
 };
 
@@ -212,7 +214,8 @@ function bindPeriod(root, q, { persist = true } = {}) {
   const ap = $('.apply-custom', root);
   ap && ap.addEventListener('click', () => {
     const p = new URLSearchParams(q);
-    p.set('period', 'custom'); p.set('from', $('.cf', root).value); p.set('to', $('.ct', root).value);
+    p.set('period', 'custom'); p.delete('date');
+    p.set('from', $('.cf', root).value || '1970-01-01'); p.set('to', $('.ct', root).value || isoDate(new Date()));
     navigate(location.pathname + '?' + p);
   });
 }
@@ -336,7 +339,9 @@ function delta(cur, prev, prevLabel) {
 function statCard(label, value, cur, prev, cls = '', prevLabel) {
   return html`<div class="stat ${cls}"><div class="label">${label}</div><div class="val-row"><div class="value">${value}</div>${prev !== undefined ? delta(cur, prev, prevLabel) : ''}</div></div>`;
 }
-// "Janelle Monáe feat. Big Boi" with each credited artist linked
+function passwordNotice() {
+  return !ME.password_set && canEdit() ? html`<div class="notice">No password is set, so anyone who can reach this server can change your data. <a href="/settings">Set a password</a></div>` : '';
+}
 function empty(title, text) { return html`<div class="empty"><div class="big">${title}</div>${text || ''}</div>`; }
 
 // ---------------------------------------------------------------- modals
@@ -480,9 +485,9 @@ function bindSettingsPicker(root, wikiDefault) {
 
 async function pageSettings(view) {
   const music = hasModule('music');
-  const reqs = [api('/api/settings'), hasModule('video') && api('/api/video/preferences'), music && api('/api/tokens'), music && api('/api/relay')];
-  if (ME?.is_admin) reqs.push(music && api('/api/enrich'), api('/api/users'));
-  const [s, videoPrefs, tokens, rel, enr, usersRes] = await Promise.all(reqs);
+  const reqs = [api('/api/settings'), hasModule('video') && api('/api/video/preferences'), music && api('/api/relay')];
+  if (ME?.is_admin) reqs.push(music && api('/api/enrich'), api('/api/users'), api('/api/backups'));
+  const [s, videoPrefs, rel, enr, usersRes, bak] = await Promise.all(reqs);
   const origin = location.origin;
   const c = enr?.counts;
   const pubURL = `${origin}/u/${encodeURIComponent(s.username || ME.username)}`;
@@ -491,7 +496,7 @@ async function pageSettings(view) {
   const shareLink = (url, title) => html`<div class="row wrap profile-link">
     <a class="small" href="${url}" target="_blank" rel="noopener">${url}</a>
     <button type="button" class="icon-btn" data-copy="${url}" title="Copy ${title} link" aria-label="Copy ${title} link">${raw(icons.copy)}</button>
-    ${url === pubURL ? html`<a class="btn small" href="/badges">Badges &amp; signatures</a>` : ''}
+    <a class="btn small" href="${url === pubURL ? '/badges' : '/video/badges'}">Badges &amp; signatures</a>
   </div>`;
 
   view.innerHTML = html`
@@ -541,8 +546,8 @@ async function pageSettings(view) {
               const isSelf = u.username.toLowerCase() === (s.username || ME.username).toLowerCase();
               return html`<tr>
                 <td>
-                  <b>${u.username}</b>${isSelf ? html`<span class="badge">you</span>` : ''}${music && u.public ? html`<span class="badge pub">public</span>` : ''}
-                  ${music && u.public ? html`<div class="faint small"><a href="/u/${encodeURIComponent(u.username)}">/u/${u.username}</a></div>` : ''}
+                  <b>${u.username}</b>${isSelf ? html`<span class="badge">you</span>` : ''}${[music && u.public && ['Music', ''], u.video_public && ['Movies & TV', '/video']].filter(Boolean).map(([label, path]) => html`
+                    <div class="faint small"><span class="badge pub" style="margin-left:0">public</span> <a href="/u/${encodeURIComponent(u.username)}${path}">${label}</a></div>`)}
                 </td>
                 <td>${u.is_admin ? html`<span class="badge admin" style="margin-left:0">admin</span>` : html`<span class="faint">user</span>`}</td>
                 ${music ? html`<td>${fmt(u.listens)}</td>` : ''}
@@ -567,8 +572,23 @@ async function pageSettings(view) {
         <button class="primary" ${!s.password_set ? raw('disabled') : ''}>Add user</button>
       </form>
     </section>
+    <section class="section card" id="backups">
+      <div class="row wrap"><h3>Backups <span class="badge admin">server</span></h3><span class="spacer"></span><button type="button" class="btn" id="backup-now">Back up now</button></div>
+      <p class="muted small">Complete copies of the database with every account, history and setting. They contain access tokens, so keep them private. Artwork is not included and is fetched again after a restore.</p>
+      <form id="f-backup">
+        <div class="form-grid">
+          <label class="field">Automatic backup<select name="days">${[['0', 'Off'], ['1', 'Every day'], ['7', 'Every week'], ['30', 'Every 30 days'], ...([0, 1, 7, 30].includes(bak.days) ? [] : [[String(bak.days), `Every ${bak.days} days`]])].map(([v, label]) => html`<option value="${v}" ${v === String(bak.days) ? raw('selected') : ''}>${label}</option>`)}</select></label>
+          <label class="field">Backups to keep<input type="number" name="keep" min="1" max="1000" required value="${bak.keep}"></label>
+        </div>
+        <div class="faint small">Saved in ${bak.dir}. When there are more, the oldest are deleted.${bak.error ? html`<br><span class="error">Last backup failed: ${bak.error}</span>` : ''}</div>
+        <div><button class="primary">Save</button></div>
+      </form>
+      ${bak.backups.length ? html`<table class="jobs"><thead><tr><th>Date</th><th>Size</th><th></th></tr></thead><tbody>
+        ${bak.backups.slice(0, 10).map(f => html`<tr><td>${fmtStamp(f.created_at)}</td><td class="faint">${fmt(Math.max(1, Math.round(f.size / 1024)))} kB</td><td style="text-align:right"><a class="ghost btn small" download href="/api/backups/${f.name}">Download</a></td></tr>`)}</tbody></table>
+        ${bak.backups.length > 10 ? html`<div class="faint small">${fmt(bak.backups.length - 10)} older ones are in the folder.</div>` : ''}` : ''}
+    </section>
     ` : ''}
-    ${hasModule('video') ? html`<section class="section card"><div class="row wrap"><h3>Movies &amp; TV</h3><span class="spacer"></span><a class="btn" href="/video/devices">Manage devices</a></div>
+    ${hasModule('video') ? html`<section class="section card"><div class="row wrap"><h3>Movies &amp; TV</h3><span class="spacer"></span><a class="btn" href="/video/import">Import &amp; export</a><a class="btn" href="/video/devices">Manage devices</a></div>
       <p class="muted">Your watch history is excluded from public music profiles.</p>
       <form id="f-video-prefs">
         <label class="check"><input type="checkbox" name="calendar" ${videoPrefs.auto_calendar ? raw('checked') : ''}> Refresh my release calendar automatically</label>
@@ -607,42 +627,18 @@ async function pageSettings(view) {
         <div class="faint small" style="margin-top:14px">${enr.worker.current ? html`Working on <b>${enr.worker.current}</b>` : (enr.worker.enabled ? 'Idle' : 'Disabled')}${enr.worker.error ? html`<br>Last error: ${enr.worker.error}` : ''}</div>
       </div>
     </div>` : ''}
-    ${music ? html`<section class="section card" id="scrobbling">
-      <div class="row"><h3>Scrobbling (ListenBrainz API)</h3><span class="spacer"></span><button class="btn small" id="new-token">New token</button></div>
-      <p class="muted">Works with any client that can submit to a custom ListenBrainz server (Navidrome, Jellyfin, Pano Scrobbler, Web Scrobbler, multi-scrobbler, mpdscribble). Use this URL and one of the tokens below.</p>
-      <div class="row wrap"><code id="lb-url">${origin}/</code><button class="icon-btn" data-copy="${origin}/" title="Copy">${raw(icons.copy)}</button><span class="faint small">(some clients want <code>${origin}/1/</code> or <code>${origin}</code>)</span></div>
-      <div style="margin-top:16px">${tokens.tokens.map((t) => html`<div class="token-row"><div style="min-width:0;flex:1"><b>${t.name}</b><div><code>${t.token}</code></div><div class="faint small">created ${fmtDate(t.created_at)}${t.last_used ? ' · last used ' + ago(t.last_used) : ' · never used'}</div></div><button class="icon-btn" data-copy="${t.token}" title="Copy">${raw(icons.copy)}</button><button class="danger small" data-revoke="${t.token}">Revoke</button></div>`)}</div>
-      <details style="margin-top:16px"><summary class="muted" style="cursor:pointer">API examples</summary>
-<pre class="code" style="margin-top:12px"># submit a listen (ListenBrainz format)
-curl -X POST ${origin}/1/submit-listens \\
-  -H "Authorization: Token YOUR_TOKEN" -H "Content-Type: application/json" \\
-  -d '{"listen_type":"single","payload":[{"listened_at":${Math.floor(Date.now() / 1000)},
-       "track_metadata":{"artist_name":"Radiohead","track_name":"Reckoner","release_name":"In Rainbows"}}]}'
-
-# or the native API
-curl -X POST ${origin}/api/listens -H "Authorization: Token YOUR_TOKEN" \\
-  -d '{"artist":"Radiohead","track":"Reckoner","album":"In Rainbows"}'
-
-# stats
-curl "${origin}/api/stats/top/artists?period=month&limit=10" -H "Authorization: Token YOUR_TOKEN"</pre></details>
-    </section>
-    <form class="section card" id="f-relay" style="display:flex;flex-direction:column;gap:14px">
+    ${music ? html`<section class="section card"><div class="row wrap"><h3>Music</h3><span class="spacer"></span><a class="btn" href="/import">Import &amp; export</a><a class="btn" href="/devices">Manage devices</a></div>
+    <form id="f-relay">
       <h3>Relay to ListenBrainz</h3>
       <div class="muted small">Forwards every scrobble and now-playing update your account receives to ListenBrainz (or another ListenBrainz compatible server). Imports are not relayed. Listens that cannot be delivered are kept and retried.</div>
       <label class="check"><input type="checkbox" name="relay_enabled" ${s.relay_enabled === '1' ? raw('checked') : ''}> Relay scrobbles</label>
+      <label class="check"><input type="checkbox" name="relay_edits" ${s.relay_edits === '1' ? raw('checked') : ''}> Also change and delete listens there</label>
+      <div class="muted small">When you edit or delete a listen here, its copy on the other server changes too. ListenBrainz applies deletions once an hour. Listens that have no copy there are not added.</div>
       <label class="field">User token <span class="hint">from <a href="https://listenbrainz.org/settings/" target="_blank" rel="noopener">your ListenBrainz settings</a></span><input type="password" name="relay_token" value="${s.relay_token}" autocomplete="off"></label>
       <label class="field">Server <span class="hint">leave empty for listenbrainz.org</span><input type="text" name="relay_url" value="${s.relay_url}" placeholder="https://api.listenbrainz.org" autocomplete="off"></label>
       <div class="faint small">${rel.enabled ? html`${fmt(rel.pending)} waiting${rel.last_sent ? html` · last delivery ${ago(rel.last_sent)}` : ''}${rel.error ? html`<br>Last error: ${rel.error}` : ''}` : (rel.pending ? html`Disabled, ${fmt(rel.pending)} listens waiting` : 'Disabled')}</div>
       <div class="row wrap"><button class="primary">Save</button><button type="button" class="btn" id="relay-test">Test token</button>${rel.pending ? html`<button type="button" class="ghost" id="relay-retry">Retry now</button><button type="button" class="danger" id="relay-clear">Discard queue</button>` : ''}</div>
-    </form>
-    <section class="section card">
-      <h3>Export &amp; backup</h3>
-      <p class="muted small" style="margin:6px 0 14px">Download your entire listening history (${plural(ME.listens, 'scrobble')}). JSONL files use ListenBrainz format and can be re-imported directly.</p>
-      <div class="row wrap">
-        <a class="btn" href="/api/export?format=jsonl">Download JSONL (ListenBrainz)</a>
-        <a class="btn" href="/api/export?format=csv">Download CSV</a>
-      </div>
-    </section>` : ''}`.s;
+    </form></section>` : ''}`.s;
   for (const root of $$('.settings-picker', view)) bindSettingsPicker(root, s.wikipedia_default);
   const save = async (body) => {
     try { await api('/api/settings', { method: 'PUT', body }); toast('Saved'); await refreshMe(); return true; }
@@ -689,6 +685,17 @@ curl "${origin}/api/stats/top/artists?period=month&limit=10" -H "Authorization: 
     e.preventDefault(); const f = new FormData(e.target);
     save({ wiki_lang: f.get('wiki_lang'), fanart_key: f.get('fanart_key'), lastfm_key: f.get('lastfm_key'), enrich_disabled: f.get('enrich') ? '0' : '1' });
   });
+  $('#f-backup', view)?.addEventListener('submit', async e => {
+    e.preventDefault(); const f = new FormData(e.target);
+    if (await save({ backup_days: f.get('days'), backup_keep: f.get('keep') })) refresh();
+  });
+  $('#backup-now', view)?.addEventListener('click', async e => {
+    e.target.disabled = true;
+    toast('Writing backup…');
+    try { await api('/api/backups', { method: 'POST' }); toast('Backup written'); }
+    catch (err) { toast(err.message, true); }
+    if (view.isConnected) refresh();
+  });
   const fAddUser = $('#f-add-user', view);
   fAddUser && fAddUser.addEventListener('submit', async (e) => {
     e.preventDefault(); const f = new FormData(e.target);
@@ -726,7 +733,7 @@ curl "${origin}/api/stats/top/artists?period=month&limit=10" -H "Authorization: 
   }));
   $('#f-relay', view)?.addEventListener('submit', async (e) => {
     e.preventDefault(); const f = new FormData(e.target);
-    await save({ relay_enabled: f.get('relay_enabled') ? '1' : '0', relay_token: f.get('relay_token'), relay_url: f.get('relay_url') }); render();
+    await save({ relay_enabled: f.get('relay_enabled') ? '1' : '0', relay_edits: f.get('relay_edits') ? '1' : '0', relay_token: f.get('relay_token'), relay_url: f.get('relay_url') }); render();
   });
   $('#relay-test', view)?.addEventListener('click', async () => {
     const f = new FormData($('#f-relay', view));
@@ -736,7 +743,7 @@ curl "${origin}/api/stats/top/artists?period=month&limit=10" -H "Authorization: 
   const rr = $('#relay-retry', view);
   rr && rr.addEventListener('click', async () => { await api('/api/relay/retry', { method: 'POST' }); toast('Retrying'); setTimeout(render, 2000); });
   const rc = $('#relay-clear', view);
-  rc && rc.addEventListener('click', async () => { if (confirm('Discard all listens waiting to be relayed?')) { await api('/api/relay/queue', { method: 'DELETE' }); render(); } });
+  rc && rc.addEventListener('click', async () => { if (confirm('Discard all listens and changes waiting to be relayed?')) { await api('/api/relay/queue', { method: 'DELETE' }); render(); } });
   $('#f-pw', view).addEventListener('submit', async (e) => {
     e.preventDefault(); const f = new FormData(e.target);
     const body = { password: f.get('password') };
@@ -751,22 +758,14 @@ curl "${origin}/api/stats/top/artists?period=month&limit=10" -H "Authorization: 
   });
   const retryBtn = $('#retry', view);
   retryBtn && retryBtn.addEventListener('click', async () => { await api('/api/enrich/retry', { method: 'POST' }); toast('Queued'); });
-  $('#new-token', view)?.addEventListener('click', async () => {
-    const name = prompt('Name for the new token (e.g. the client using it):', 'navidrome');
-    if (!name) return;
-    await api('/api/tokens', { method: 'POST', body: { name } });
-    render();
-  });
-  $$('[data-revoke]', view).forEach((b) => b.addEventListener('click', async () => {
-    if (!confirm('Revoke this token? Clients using it will stop scrobbling.')) return;
-    await api(`/api/tokens/${b.dataset.revoke}`, { method: 'DELETE' });
-    render();
-  }));
-  $$('[data-copy]', view).forEach((b) => b.addEventListener('click', async () => {
-    const ok = await copyText(b.dataset.copy);
-    toast(ok ? 'Copied' : 'Copy failed', !ok);
-  }));
 }
+
+document.addEventListener('click', async (e) => {
+  const button = e.target.closest('[data-copy]');
+  if (!button) return;
+  const ok = await copyText(button.dataset.copy);
+  toast(ok ? 'Copied' : 'Copy failed', !ok);
+});
 
 async function pageLogin(view, q) {
   view.innerHTML = html`<div class="login">
@@ -821,7 +820,7 @@ function updateNavLinks(path) {
   const nav = $('#module-nav');
   nav.setAttribute('aria-label', mod?.label || 'Diary');
   nav.innerHTML = val((mod?.nav || []).map(([id, url, label, icon]) => {
-    if (id === 'import' && (!ME.authenticated || scoped)) return '';
+    if (['import', 'devices'].includes(id) && (!ME.authenticated || scoped)) return '';
     const href = url === mod.home ? home : scoped ? uHref(url) : url;
     return html`<a href="${href}" data-nav="${id}"><svg viewBox="0 0 24 24" aria-hidden="true">${raw(icon)}</svg>${label}</a>`;
   }));
@@ -838,11 +837,10 @@ function updateNavLinks(path) {
     a.href = ME.can_read ? home : '/login';
     $('span:last-child', a).firstChild.textContent = multiple ? 'media' : video ? 'video' : 'music';
   });
-  const form = $('.video-search');
-  form.hidden = mod !== videoModule || !ME.authenticated || path === '/login' || path === '/diary';
-  form.elements.q.value = path === '/video/search' ? new URLSearchParams(location.search).get('q') || '' : '';
+  const search = $('#search');
+  search.placeholder = mod?.search || '';
+  if (document.activeElement !== search) search.value = path === '/video/search' ? new URLSearchParams(location.search).get('q') || '' : '';
   $('#search-results').hidden = true;
-  if (video) $('#search').value = '';
 }
 
 function updateChrome(path) {
@@ -852,7 +850,7 @@ function updateChrome(path) {
   const minimal = (!authed && !canRead) || onLogin;
   document.body.classList.toggle('no-auth', !authed);
   document.body.classList.toggle('no-read', minimal);
-  document.body.classList.toggle('no-search', !canRead || onLogin || activeModule !== musicModule || path === '/diary');
+  document.body.classList.toggle('no-search', !canRead || onLogin || !activeModule?.search || path === '/diary');
 
   const tr = $('#top-right');
   if (authed) {
@@ -880,8 +878,11 @@ function navigate(url, replace) {
   if (!same) window.scrollTo(0, 0);
 }
 
-async function render() {
+// Pages render into a new node. When the current page reloads after an edit,
+// keep says how many entries were loaded and where the reader was.
+async function render(keep) {
   const seq = ++renderSeq;
+  selection?.close();
   currentLocationChange = null;
   if (currentCleanup) { try { currentCleanup(); } catch { } currentCleanup = null; }
   document.body.classList.remove('menu-open');
@@ -955,8 +956,9 @@ async function render() {
     if (current) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
   const m = path.match(route[0]);
-  const loader = setTimeout(() => { if (seq === renderSeq) view.innerHTML = '<div class="loading"><div class="spinner"></div></div>'; }, 120);
+  const loader = setTimeout(() => { if (seq === renderSeq && !keep) view.innerHTML = '<div class="loading"><div class="spinner"></div></div>'; }, 120);
   const target = document.createElement('div');
+  target._keep = keep;
   try {
     // render into a detached node so stale renders never flash
     await route[2](target, q, m);
@@ -980,7 +982,8 @@ async function render() {
     const titleEl = $('.page-title, h1', target);
     const suffix = owner === publicVideoModule ? 'videodiary' : VIEW_USER && ME?.viewing ? `${ME.viewing.username} · musicdiary` : hasModule('video') ? 'mediadiary' : 'musicdiary';
     document.title = (titleEl ? titleEl.textContent.trim() + ' · ' : '') + suffix;
-    if (location.hash) { const el = document.getElementById(location.hash.slice(1)); el && el.scrollIntoView(); }
+    if (keep) window.scrollTo(0, keep.y);
+    else if (location.hash) { const el = document.getElementById(location.hash.slice(1)); el && el.scrollIntoView(); }
   } catch (err) {
     clearTimeout(loader);
     if (seq !== renderSeq) return;
@@ -998,7 +1001,7 @@ document.addEventListener('click', (e) => {
   const a = e.target.closest('a[href]');
   if (!a || a.target || a.hasAttribute('download') || e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
   const href = a.getAttribute('href');
-  if (!href.startsWith('/') || href.startsWith('//') || href.startsWith('/img/') || href.startsWith('/api/') || href.startsWith('/1/') || /^\/u\/[^/]+\/badge\//.test(href)) return;
+  if (!href.startsWith('/') || href.startsWith('//') || href.startsWith('/img/') || href.startsWith('/api/') || href.startsWith('/1/') || /^\/u\/[^/]+\/(?:video\/)?badge\//.test(href)) return;
   e.preventDefault();
   navigate(href);
 });
@@ -1041,10 +1044,52 @@ async function pollNowPlaying() {
   renderNowPlaying();
   if (next?.metadata && next.metadata !== previous?.metadata) enrichNowWatching(next.metadata);
   if (activeModule === videoModule && location.pathname === '/video' &&
-      previous?.id !== next?.id && $('.video-home-head') && !$('.home-log[open]')) {
+      previous?.id !== next?.id && $('.video-home-head') && !$('.modal-bg')) {
     // Reconcile Continue watching and Recently watched after playback changes.
     if (previous || $('.video-feature')?.dataset.titleId !== String(next?.id)) render();
   }
+}
+
+// The search box suggests titles from the active diary while you type.
+function setupSearch() {
+  const input = $('#search'), box = $('#search-results');
+  let sel = -1, items = [];
+  const close = () => { box.hidden = true; sel = -1; };
+  const run = debounce(async () => {
+    const module = activeModule, term = input.value.trim();
+    if (!ME?.can_read || document.body.classList.contains('no-search') || !term) { close(); return; }
+    let found;
+    try { found = await module.find(term); } catch { return; }
+    if (input.value.trim() !== term || activeModule !== module || document.activeElement !== input) return;
+    box.innerHTML = found.s.trim() || '<div class="empty">No matches</div>';
+    items = $$('.sr-item', box); sel = -1;
+    box.hidden = false;
+  }, 160);
+  input.addEventListener('input', run);
+  input.addEventListener('focus', () => input.value.trim() && run());
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { close(); input.blur(); return; }
+    if (e.key === 'Enter' && sel < 0 && activeModule?.results && input.value.trim()) {
+      e.preventDefault();
+      navigate(activeModule.results + encodeURIComponent(input.value.trim()));
+      input.blur();
+      return;
+    }
+    if (box.hidden || !items.length) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      sel = (sel + (e.key === 'ArrowDown' ? 1 : sel < 0 ? 0 : -1) + items.length) % items.length;
+      items.forEach((it, i) => it.classList.toggle('sel', i === sel));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      (items[sel] || items[0]).click();
+    }
+  });
+  document.addEventListener('click', (e) => { if (!e.target.closest('.search')) close(); });
+  box.addEventListener('click', (e) => { if (e.target.closest('a')) { close(); input.value = ''; } });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === '/' && ME?.can_read && !document.body.classList.contains('no-search') && !$('.modal-bg') && !e.target.closest('input,textarea,select')) { e.preventDefault(); input.select(); }
+  });
 }
 
 function renderNowPlaying() {
@@ -1055,8 +1100,7 @@ function renderNowPlaying() {
 }
 
 (async function boot() {
-  setupMusicSearch();
-  setupLibrarySearch();
+  setupSearch();
   await render();
   const refresh = () => { if (!document.hidden && ME?.can_read) pollNowPlaying(); };
   document.addEventListener('visibilitychange', refresh);

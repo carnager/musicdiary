@@ -13,14 +13,9 @@ import (
 type totals struct {
 	Plays     int `json:"plays"`
 	Watched   int `json:"watched"`
+	Minutes   int `json:"minutes"`
 	Collected int `json:"collected"`
 	Ratings   int `json:"ratings"`
-}
-
-type ranking struct {
-	Name  string `json:"name"`
-	Count int    `json:"count"`
-	Ref   string `json:"ref"`
 }
 
 type bucket struct {
@@ -47,7 +42,12 @@ func (v *Module) stats(w http.ResponseWriter, r *http.Request, uid int64) {
 		problem(w, err)
 		return
 	}
-	loc := v.st.UserLocation(uid)
+	guides, err := v.schedules(r.Context(), uid)
+	if err != nil {
+		problem(w, err)
+		return
+	}
+	loc, minutes := v.st.UserLocation(uid), runtimes(guides)
 	if period == "all" {
 		rg.From = rg.To
 		for _, row := range c.rows {
@@ -56,94 +56,74 @@ func (v *Module) stats(w http.ResponseWriter, r *http.Request, uid int64) {
 			}
 		}
 	}
+	s := c.viewing(rg.From, rg.To, loc, minutes)
 	counts := map[string]*totals{"movie": {}, "episode": {}, "show": {}}
-	watched := map[*title]bool{}
 	collected := map[*title]bool{}
-	series := map[*title]*ranking{}
-	var grid [7][24]int
-	var most, streak, longest int
-	var prevDay time.Time
-	days := map[string]bool{}
-	buckets := activityBuckets(&rg, loc)
 	for _, row := range c.rows {
-		t := row.title
-		info := counts[t.kind]
 		switch row.list {
 		case "collection":
-			collected[t] = true
-			if t.series != nil {
-				collected[t.series] = true
+			collected[row.title] = true
+			if row.title.series != nil {
+				collected[row.title.series] = true
 			}
 		case "ratings":
-			info.Ratings++
-		}
-		if row.source != "history" || row.at < rg.From || row.at >= rg.To {
-			continue
-		}
-		info.Plays++
-		watched[t] = true
-		if t.series != nil {
-			watched[t.series] = true
-			if series[t.series] == nil {
-				series[t.series] = &ranking{Name: t.series.media.Show.label(), Ref: row.ref()}
-			}
-			series[t.series].Count++
-		}
-		at := time.Unix(row.at, 0).In(loc)
-		date := at.Format("2006-01-02")
-		if !days[date] {
-			days[date] = true
-			if at.AddDate(0, 0, 1).Format("2006-01-02") == prevDay.Format("2006-01-02") {
-				streak++
-			} else {
-				streak = 1
-			}
-			longest = max(longest, streak)
-			prevDay = at
-		}
-		d, h := (int(at.Weekday())+6)%7, at.Hour()
-		grid[d][h]++
-		most = max(most, grid[d][h])
-		key := date
-		switch rg.Bucket {
-		case "year":
-			key = date[:4] + "-01-01"
-		case "month":
-			key = date[:7] + "-01"
-		}
-		idx, found := slices.BinarySearchFunc(buckets, key, func(b bucket, k string) int { return strings.Compare(b.Date, k) })
-		if found {
-			buckets[idx].Count++
-			if t.kind == "movie" {
-				buckets[idx].Movies++
-			} else {
-				buckets[idx].Episodes++
-			}
+			counts[row.title.kind].Ratings++
 		}
 	}
-	for t := range watched {
+	for t := range s.watched {
 		counts[t.kind].Watched++
 	}
 	for t := range collected {
 		counts[t.kind].Collected++
 	}
-	ranked := make([]*ranking, 0, len(series))
-	for _, rank := range series {
-		ranked = append(ranked, rank)
-	}
-	slices.SortFunc(ranked, func(a, b *ranking) int { return cmp.Or(cmp.Compare(b.Count, a.Count), strings.Compare(a.Name, b.Name)) })
 	movies, episodes := counts["movie"], counts["episode"]
-	out := map[string]any{"movies": movies, "shows": counts["show"], "episodes": episodes, "total_plays": movies.Plays + episodes.Plays}
+	movies.Plays, episodes.Plays = s.Movies, s.Episodes
+	for _, row := range s.rows {
+		counts[row.title.kind].Minutes += minutes(row)
+	}
+	out := map[string]any{"movies": movies, "shows": counts["show"], "episodes": episodes, "total_plays": s.Plays}
 	if !strings.HasPrefix(r.URL.Path, "/trakt/") {
+		series := s.top("show", 10)
+		for _, rank := range series {
+			rank.describe(guides)
+		}
+		out["days"] = s.Days
+		out["seconds"] = s.Seconds
+		out["untimed"] = s.Untimed
+		out["longest_streak"] = s.streak
+		out["rewatches"] = s.Rewatches
+		out["clock"] = map[string]any{"grid": s.grid, "max": s.most}
+		out["buckets"] = s.activity(&rg, loc)
 		out["range"] = rg
-		out["days"] = len(days)
-		out["longest_streak"] = longest
-		out["rewatches"] = movies.Plays + episodes.Plays - movies.Watched - episodes.Watched
-		out["clock"] = map[string]any{"grid": grid, "max": most}
-		out["buckets"] = buckets
-		out["series"] = ranked[:min(len(ranked), 10)]
+		out["series"] = series
+		out["pending"] = missingGuides(guides, v.st.Setting("tmdb_token") != "", s)
 	}
 	respond(w, 200, out)
+}
+
+// activity fills the chart of a period and sets its bucket size.
+func (s *viewing) activity(rg *store.Range, loc *time.Location) []bucket {
+	buckets := activityBuckets(rg, loc)
+	for _, row := range s.rows {
+		key := time.Unix(row.at, 0).In(loc).Format(time.DateOnly)
+		switch rg.Bucket {
+		case "year":
+			key = key[:4] + "-01-01"
+		case "month":
+			key = key[:7] + "-01"
+		}
+		idx, found := slices.BinarySearchFunc(buckets, key, func(b bucket, k string) int { return strings.Compare(b.Date, k) })
+		if !found {
+			continue
+		}
+		buckets[idx].Count++
+		if row.title.kind == "movie" {
+			buckets[idx].Movies++
+		} else {
+			buckets[idx].Episodes++
+		}
+	}
+	return buckets
 }
 
 // Use calendar boundaries in the account's time zone, including DST days.

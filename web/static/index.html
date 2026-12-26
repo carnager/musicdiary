@@ -30,14 +30,9 @@
     <header class="top">
       <button class="icon-btn menu-btn" id="menu-btn" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
       <a href="/" class="brand top-brand no-read-only"><span class="brand-mark"><svg viewBox="0 0 32 32"><path d="M8 6h13a3 3 0 0 1 3 3v17a1 1 0 0 1-1 1H9a3 3 0 0 1-3-3V8a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M17 11v8.2a2.6 2.6 0 1 1-1.6-2.4V11h4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span>music<b>diary</b></span></a>
-      <form class="video-search" role="search" hidden>
-        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
-        <input type="search" aria-label="Search your video library" name="q" placeholder="Search movies &amp; TV…" maxlength="160" autocomplete="off" required>
-        <kbd>/</kbd>
-      </form>
       <div class="search">
         <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
-        <input id="search" type="search" placeholder="Search artists, albums, tracks…" autocomplete="off" spellcheck="false">
+        <input id="search" type="search" aria-label="Search your diary" placeholder="Search artists, albums, tracks…" autocomplete="off" spellcheck="false">
         <kbd>/</kbd>
         <div class="search-results" id="search-results" hidden></div>
       </div>
@@ -49,10 +44,13 @@
 </div>
 <div id="toast" class="toast" hidden></div>
 <div id="tip" class="tip" hidden></div>
+<script src="/entries.js?v={{VERSION}}"></script>
+<script src="/reports.js?v={{VERSION}}"></script>
 <script src="/music.js?v={{VERSION}}"></script>
 <script src="/video-progress.js?v={{VERSION}}"></script>
 <script src="/video-pages.js?v={{VERSION}}"></script>
 <script src="/video.js?v={{VERSION}}"></script>
+<script src="/video-reports.js?v={{VERSION}}"></script>
 <script src="/video-public.js?v={{VERSION}}"></script>
 <script src="/diary.js?v={{VERSION}}"></script>
 <script src="/app.js?v={{VERSION}}"></script>

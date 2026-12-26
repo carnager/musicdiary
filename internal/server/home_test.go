@@ -43,7 +43,7 @@ func TestHomeModulePreference(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, mode := range []string{"music", "video", "music,video"} {
-		reopened, err := New(st, s.enr, s.imp, s.rel, s.static, "", "", mode)
+		reopened, err := New(st, s.enr, s.imp, s.rel, s.bak, s.static, "", "", mode)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -403,6 +403,7 @@ type ListenQuery struct {
 	ArtistID       int64
 	AlbumID        int64
 	TrackID        int64
+	Search         string // matches artist credit, track and album title
 	Limit          int
 	Ascending      bool
 }
@@ -445,6 +446,10 @@ func listenFilter(q ListenQuery, includeCursor bool) (timeCol, idCol string, whe
 	if q.TrackID > 0 {
 		where = append(where, "l.track_id = ?")
 		args = append(args, q.TrackID)
+	}
+	if term := Key(q.Search); term != "" {
+		where = append(where, "instr(t.credit_key || ' ' || t.title_key || ' ' || coalesce(al.title_key,''), ?) > 0")
+		args = append(args, term)
 	}
 	if includeCursor {
 		if q.CursorBefore > 0 {
@@ -519,6 +524,12 @@ func (s *Store) CountListens(ctx context.Context, q ListenQuery) (int64, error) 
 			from = " FROM listen_artists la"
 		}
 	}
+	if Key(q.Search) != "" {
+		from = listenJoins
+		if q.ArtistID > 0 {
+			from = artistListenJoins
+		}
+	}
 	sqlq := "SELECT count(*)" + from
 	if len(where) > 0 {
 		sqlq += " WHERE " + strings.Join(where, " AND ")
@@ -552,15 +563,7 @@ func (s *Store) TotalListenCount(ctx context.Context) (n int64, err error) {
 }
 
 func (s *Store) DeleteListen(ctx context.Context, userID, id int64) (bool, error) {
-	var n int64
-	err := s.Write(ctx, func(tx *sql.Tx) error {
-		res, err := tx.Exec(`DELETE FROM listens WHERE id=? AND user_id=?`, id, userID)
-		if err != nil {
-			return err
-		}
-		n, _ = res.RowsAffected()
-		return nil
-	})
+	n, err := s.DeleteListens(ctx, userID, []int64{id})
 	return n > 0, err
 }
 
@@ -568,12 +571,24 @@ func (s *Store) DeleteListen(ctx context.Context, userID, id int64) (bool, error
 func (s *Store) DeleteListenByMSID(ctx context.Context, userID, listenedAt int64, msid string) (bool, error) {
 	var n int64
 	err := s.Write(ctx, func(tx *sql.Tx) error {
-		res, err := tx.Exec(`DELETE FROM listens WHERE user_id=?1 AND listened_at=?2 AND track_id IN (SELECT id FROM tracks WHERE msid=?3 OR mbid=?3 UNION SELECT track_id FROM track_msids WHERE msid=?3)`, userID, listenedAt, strings.ToLower(msid))
+		rows, err := tx.Query(`SELECT id FROM listens WHERE user_id=?1 AND listened_at=?2 AND track_id IN (SELECT id FROM tracks WHERE msid=?3 OR mbid=?3 UNION SELECT track_id FROM track_msids WHERE msid=?3)`, userID, listenedAt, strings.ToLower(msid))
 		if err != nil {
 			return err
 		}
-		n, _ = res.RowsAffected()
-		return nil
+		defer rows.Close()
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		n, err = deleteListens(tx, userID, ids)
+		return err
 	})
 	return n > 0, err
 }

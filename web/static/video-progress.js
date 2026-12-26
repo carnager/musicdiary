@@ -49,7 +49,7 @@ function progressDetails(show) {
         <span class="guide-loading"> · Checking air dates…</span>
       </div>
       ${aired ? html`<progress value="${watched}" max="${aired}" aria-label="${summary}"></progress>` : ''}
-      ${next ? html`<a class="show-next" href="${url(next)}">Next to watch · ${label(next)}</a>` : ''}
+      ${next ? html`<div class="row wrap"><a class="show-next" href="${url(next)}">Next to watch · ${label(next)}</a>${watchButton('Mark watched', 'data-next', true)}</div>` : ''}
       ${upcoming ? html`<a class="small muted" href="${url(upcoming)}">Airs ${releaseDay(upcoming.date)} · ${label(upcoming)}</a>` : ''}`;
 }
 
@@ -142,7 +142,7 @@ async function pageVideoProgress(view, q) {
     const results = rows.filter(s => s.title.toLowerCase().includes(term));
     $('[data-count]', view).textContent = plural(results.length, 'show');
     list.innerHTML = html`${results.length ? results.slice(0,limit).map(progressRow) : empty('No matching shows', 'Try another filter or search.')}
-      ${results.length > limit ? html`<button data-more>Show more</button>` : ''}`.s;
+      ${results.length > limit ? html`<button class="btn" data-more>Load more</button>` : ''}`.s;
     if (view.isConnected) observe({reset: true});
     $('[data-more]',list)?.addEventListener('click', () => {
       limit += 30;
@@ -151,6 +151,26 @@ async function pageVideoProgress(view, q) {
       draw();
     });
   }
+  // Log the next episode without opening the show.
+  list.onclick = async e => {
+    const button = e.target.closest('[data-next]');
+    if (!button) return;
+    const show = byRef.get(button.closest('[data-ref]').dataset.ref), { season, number, name } = show.next;
+    const log = async at => {
+      const { series } = await api('/api/video/title/' + show.ref);
+      await api('/api/video/history?unwatched=1', { method: 'POST', body: [{
+        show: series.media.show, episode: { season, number, title: name }, watched_at: new Date(at * 1000).toISOString(),
+      }] });
+      toast(`${show.title} ${epLabel(season, number)} logged`);
+      if (view.isConnected) await refresh();
+    };
+    if (button.hasAttribute('data-dated')) {
+      openDateDialog({ title: `Mark ${epLabel(season, number)} watched`, action: 'Mark watched', items: [{ release: show.next.date }], save: ([{ at }]) => log(at) });
+      return;
+    }
+    button.disabled = true;
+    try { await log(nowSeconds()); } catch (err) { toast(err.message, true); button.disabled = false; }
+  };
   search.oninput = () => {
     if (search.value) q.set('q',search.value); else q.delete('q');
     remember();

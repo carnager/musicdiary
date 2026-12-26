@@ -13,7 +13,8 @@ const musicModule = {
     ['reports', '/reports', 'Reports', '<rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>'],
     ['loved', '/loved', 'Loved', '<path d="M12 20s-7.5-4.6-7.5-10A4.3 4.3 0 0 1 12 7.4 4.3 4.3 0 0 1 19.5 10c0 5.4-7.5 10-7.5 10z"/>'],
     ['badges', '/badges', 'Badges', '<rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="8.5" cy="12" r="2"/><path d="M13 10h5M13 14h3.5"/>'],
-    ['import', '/import', 'Import', '<path d="M12 4v11m0 0-4-4m4 4 4-4M5 20h14"/>'],
+    ['import', '/import', 'Import & export', '<path d="M12 4v11m0 0-4-4m4 4 4-4M5 20h14"/>'],
+    ['devices', '/devices', 'Devices', '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>'],
   ],
   routes: [
     [/^\/(?:music)?$/, 'overview', (v, q) => pageOverview(v, q)],
@@ -29,7 +30,10 @@ const musicModule = {
     [/^\/album\/(\d+)$/, '', (v, q, m) => pageAlbum(v, q, m[1])],
     [/^\/track\/(\d+)$/, '', (v, q, m) => pageTrack(v, q, m[1])],
     [/^\/import$/, 'import', (v) => pageImport(v), true],
+    [/^\/devices$/, 'devices', (v) => pageMusicDevices(v), true],
   ],
+  search: 'Search artists, albums, tracks…',
+  find: findMusic,
 };
 
 function artistLinks(it, idKey = 'artist_id', nameKey = 'artist') {
@@ -74,43 +78,15 @@ function tile(kind, it, { rank, sub } = {}) {
   </a>`;
 }
 function listenRow(l) {
-  return html`<div class="lrow" data-row="${l.id}">
+  const name = `${l.track} by ${l.artist}`;
+  return html`<div class="lrow" data-entry="music:${l.id}" data-at="${l.listened_at}" ${listenData(l.artist, l.track, l.album)}>
+    ${entryPick(name)}
     <a href="${uHref(l.album_id ? `/album/${l.album_id}` : `/track/${l.track_id}`)}"><img src="${img.listen(l)}" loading="lazy" alt=""></a>
     <div style="min-width:0"><div class="t"><a href="${uHref(`/track/${l.track_id}`)}">${l.track}</a></div><div class="a">${artistLinks(l)}</div></div>
     <div class="al">${l.album ? html`<a href="${uHref(`/album/${l.album_id}`)}">${l.album}</a>` : ''}</div>
-    <div class="time" title="${new Date(l.listened_at * 1000).toLocaleString()}">${(Date.now() / 1000 - l.listened_at) < 86400 ? ago(l.listened_at) : timeFmt.format(new Date(l.listened_at * 1000))}</div>
-    <div class="acts">${canEdit() ? html`${loveBtn(l.track_id, l.loved)}<button class="icon-btn del" data-del="${l.id}" title="Delete listen">${raw(icons.trash)}</button>` : ''}</div>
+    <time class="time" title="${fmtStamp(l.listened_at)} · ${ago(l.listened_at)}">${fmtClock(l.listened_at)}</time>
+    <div class="acts">${canEdit() ? loveBtn(l.track_id, l.loved) : ''}${entryTools(name)}</div>
   </div>`;
-}
-function groupByDay(listens, prevDay) {
-  let out = '', day = prevDay;
-  for (const l of listens) {
-    const d = new Date(l.listened_at * 1000);
-    const key = isoDate(d);
-    if (key !== day) {
-      if (day !== prevDay || out) out += '</div>';
-      out += `<div class="day-group" data-day="${key}"><div class="day-head">${esc(dayFmt.format(d))}</div>`;
-      day = key;
-    }
-    out += listenRow(l).s;
-  }
-  if (out) out += '</div>';
-  return { html: out, day };
-}
-function appendListens(box, listens) {
-  if (!listens.length) return;
-  let start = 0;
-  const lastGroup = box.lastElementChild;
-  const lastDay = lastGroup?.dataset?.day || null;
-  if (lastGroup && lastDay) {
-    while (start < listens.length && isoDate(new Date(listens[start].listened_at * 1000)) === lastDay) {
-      lastGroup.insertAdjacentHTML('beforeend', listenRow(listens[start]).s);
-      start++;
-    }
-  }
-  if (start < listens.length) {
-    box.insertAdjacentHTML('beforeend', groupByDay(listens.slice(start), null).html);
-  }
 }
 function listensHref(params) {
   const p = new URLSearchParams();
@@ -126,15 +102,6 @@ function monthRange(ym) {
   const lastDay = new Date(y, m, 0).getDate();
   return { from: `${ym}-01`, to: `${ym}-${String(lastDay).padStart(2, '0')}` };
 }
-function loadImg(src) {
-  return new Promise((resolve) => {
-    const im = new Image();
-    im.onload = () => resolve(im);
-    im.onerror = () => resolve(null);
-    im.src = src;
-  });
-}
-
 async function openCollageModal(rp, label) {
   const { el, close } = openModal(`Album collage · ${label}`, html`
     <div class="row wrap" style="gap:14px">
@@ -268,238 +235,161 @@ async function openCollageModal(rp, label) {
   draw();
 }
 
-async function openReportCardModal(rep) {
-  const r = rep.range;
-  const ov = rep.overview;
-  const c = ov.current;
-  const hl = rep.highlights || {};
-  const ins = rep.insights || {};
-  const disc = rep.discoveries || {};
-  const user = VIEW_USER || ME?.username || 'musicdiary';
-  const kindLabel = r.period === 'year' ? 'YEARLY REPORT' : r.period === 'month' ? 'MONTHLY REPORT' : 'WEEKLY REPORT';
-
-  const { el } = openModal(`Summary card · ${r.label}`, html`
-    <div class="row wrap" style="gap:12px">
-      <div class="seg" id="rc-theme">
-        <button data-th="dark" class="on">Dark</button>
-        <button data-th="light">Light</button>
-      </div>
-      <span class="spacer"></span>
-      <button class="primary small" id="rc-dl" disabled>Download PNG</button>
-    </div>
-    <div class="rep-card-wrap"><canvas id="rc-canvas" width="1200" height="675"></canvas><div class="faint small" id="rc-status" style="margin-top:8px">Rendering…</div></div>`, { wide: true });
-
-  const canvas = $('#rc-canvas', el);
-  const ctx = canvas.getContext('2d');
-  const dlBtn = $('#rc-dl', el);
-  const status = $('#rc-status', el);
-  let theme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
-  $$('#rc-theme button', el).forEach((b) => b.classList.toggle('on', b.dataset.th === theme));
-
-  const topAlbums = (rep.albums || []).slice(0, 4);
-  const albumImgs = await Promise.all(topAlbums.map((a) => loadImg(img.album(a.id))));
-
-  const trunc = (text, maxW) => {
-    if (ctx.measureText(text).width <= maxW) return text;
-    let s = String(text);
-    while (s.length > 1 && ctx.measureText(s + '…').width > maxW) s = s.slice(0, -1);
-    return s + '…';
-  };
-  const roundRect = (x, y, w, h, rad) => {
-    ctx.beginPath();
-    ctx.roundRect(x, y, w, h, rad);
-  };
-
-  const draw = () => {
-    const W = 1200, H = 675;
-    const isLight = theme === 'light';
-    const bg = isLight ? '#f6f3ee' : '#0f1014';
-    const surf = isLight ? '#ffffff' : '#191b21';
-    const surf2 = isLight ? '#efebe4' : '#20232a';
-    const line = isLight ? 'rgba(30,20,10,0.1)' : 'rgba(255,255,255,0.08)';
-    const text = isLight ? '#1d1b18' : '#eceae6';
-    const text2 = isLight ? '#5f5b55' : '#a9a8a4';
-    const text3 = isLight ? '#8f8a82' : '#74746f';
-    const accent = isLight ? '#e5532f' : '#ff6f4e';
-
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, W, H);
-
-    // Subtle accent glow top-left
-    const grad = ctx.createRadialGradient(140, 80, 20, 140, 80, 560);
-    grad.addColorStop(0, isLight ? 'rgba(229,83,47,0.12)' : 'rgba(255,111,78,0.16)');
-    grad.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, W, H);
-
-    // Header
-    ctx.textBaseline = 'alphabetic';
-    ctx.fillStyle = accent;
-    ctx.font = '700 15px Inter, system-ui, sans-serif';
-    ctx.fillText(kindLabel, 54, 68);
-
-    ctx.fillStyle = text3;
-    ctx.font = '600 16px Inter, system-ui, sans-serif';
-    ctx.textAlign = 'right';
-    ctx.fillText(`@${user} · musicdiary`, W - 54, 68);
-    ctx.textAlign = 'left';
-
-    ctx.fillStyle = text;
-    ctx.font = '700 42px Inter, system-ui, sans-serif';
-    ctx.fillText(trunc(r.label, 760), 54, 118);
-
-    // 4 stat tiles
-    const stats = [
-      { k: 'SCROBBLES', v: fmt(c.listens), acc: true },
-      { k: 'LISTENING TIME', v: fmtDurText(c.seconds) },
-      { k: 'ARTISTS', v: fmt(c.artists) },
-      { k: 'DISCOVERY', v: pct(disc.discovery_rate || 0, 0) },
-    ];
-    const sw = 152, sg = 14;
-    stats.forEach((st, i) => {
-      const x = 54 + i * (sw + sg), y = 148;
-      roundRect(x, y, sw, 88, 10);
-      ctx.fillStyle = surf;
-      ctx.fill();
-      ctx.strokeStyle = line;
-      ctx.lineWidth = 1;
-      ctx.stroke();
-      ctx.fillStyle = text3;
-      ctx.font = '700 11px Inter, system-ui, sans-serif';
-      ctx.fillText(st.k, x + 16, y + 30);
-      ctx.fillStyle = st.acc ? accent : text;
-      ctx.font = '700 28px Inter, system-ui, sans-serif';
-      ctx.fillText(trunc(st.v, sw - 32), x + 16, y + 68);
-    });
-
-    // Top 5 artists list (left)
-    roundRect(54, 258, 650, 326, 12);
-    ctx.fillStyle = surf;
-    ctx.fill();
-    ctx.strokeStyle = line;
-    ctx.stroke();
-
-    ctx.fillStyle = text3;
-    ctx.font = '700 12px Inter, system-ui, sans-serif';
-    ctx.fillText('TOP ARTISTS', 78, 290);
-
-    const topA = (rep.artists || []).slice(0, 5);
-    const maxA = topA[0]?.plays || 1;
-    topA.forEach((a, i) => {
-      const ry = 314 + i * 52;
-      ctx.fillStyle = text3;
-      ctx.font = '700 15px Inter, system-ui, sans-serif';
-      ctx.fillText(`#${i + 1}`, 78, ry + 18);
-
-      ctx.fillStyle = text;
-      ctx.font = '600 18px Inter, system-ui, sans-serif';
-      ctx.fillText(trunc(a.name, 420), 116, ry + 18);
-
-      ctx.fillStyle = text2;
-      ctx.font = '600 15px Inter, system-ui, sans-serif';
-      ctx.textAlign = 'right';
-      ctx.fillText(plural(a.plays, 'play'), 678, ry + 18);
-      ctx.textAlign = 'left';
-
-      roundRect(116, ry + 28, 562, 6, 3);
-      ctx.fillStyle = surf2;
-      ctx.fill();
-      roundRect(116, ry + 28, Math.max(10, Math.round(562 * a.plays / maxA)), 6, 3);
-      ctx.fillStyle = accent;
-      ctx.fill();
-    });
-
-    // 2x2 Album Mosaic (right)
-    const mx = 736, my = 148, tileSz = 200, mg = 10;
-    for (let i = 0; i < 4; i++) {
-      const cx = mx + (i % 2) * (tileSz + mg);
-      const cy = my + Math.floor(i / 2) * (tileSz + mg);
-      ctx.save();
-      roundRect(cx, cy, tileSz, tileSz, 10);
-      ctx.clip();
-      const im = albumImgs[i];
-      if (im && im.naturalWidth > 0) {
-        const s = Math.min(im.naturalWidth, im.naturalHeight);
-        ctx.drawImage(im, (im.naturalWidth - s) / 2, (im.naturalHeight - s) / 2, s, s, cx, cy, tileSz, tileSz);
-      } else {
-        ctx.fillStyle = surf2;
-        ctx.fillRect(cx, cy, tileSz, tileSz);
-      }
-      if (topAlbums[i]) {
-        const sg2 = ctx.createLinearGradient(0, cy + tileSz - 74, 0, cy + tileSz);
-        sg2.addColorStop(0, 'rgba(0,0,0,0)');
-        sg2.addColorStop(1, 'rgba(0,0,0,0.82)');
-        ctx.fillStyle = sg2;
-        ctx.fillRect(cx, cy + tileSz - 74, tileSz, 74);
-        ctx.fillStyle = '#ffffff';
-        ctx.font = '600 13px Inter, system-ui, sans-serif';
-        ctx.fillText(trunc(topAlbums[i].name, tileSz - 20), cx + 10, cy + tileSz - 24);
-        ctx.fillStyle = 'rgba(255,255,255,0.78)';
-        ctx.font = '500 11.5px Inter, system-ui, sans-serif';
-        ctx.fillText(trunc(topAlbums[i].artist, tileSz - 20), cx + 10, cy + tileSz - 9);
-      }
-      ctx.restore();
-    }
-
-    // Footer facts
-    const pills = [];
-    if (ins.genres?.[0]) pills.push(`Top genre: ${ins.genres[0].name}`);
-    if (hl.day_part) pills.push(`${hl.day_part} (${pct(hl.day_part_share || 0)})`);
-    if (hl.explorer_style) pills.push(hl.explorer_style);
-    if (ov.longest_streak) pills.push(`Longest streak: ${plural(ov.longest_streak, 'day')}`);
-    ctx.fillStyle = text2;
-    ctx.font = '500 15px Inter, system-ui, sans-serif';
-    ctx.fillText(trunc(pills.join('   ·   '), W - 108), 54, 628);
-
-    status.textContent = '1200×675 PNG ready';
-    dlBtn.disabled = false;
-  };
-
-  $$('#rc-theme button', el).forEach((b) => b.addEventListener('click', () => {
-    theme = b.dataset.th;
-    $$('#rc-theme button', el).forEach((x) => x.classList.toggle('on', x === b));
-    draw();
-  }));
-  dlBtn.addEventListener('click', () => {
-    const a = document.createElement('a');
-    a.download = `musicdiary-report-${r.period}-${r.anchor}.png`;
-    a.href = canvas.toDataURL('image/png');
-    a.click();
+function openReportCardModal(rep) {
+  const c = rep.overview.current, hl = rep.highlights || {}, genre = rep.insights?.genres?.[0];
+  return openReportCard(rep.range, {
+    file: 'musicdiary-report', accent: ['#e5532f', '#ff6f4e'],
+    stats: [
+      ['Scrobbles', fmt(c.listens)], ['Listening time', fmtDurText(c.seconds)],
+      ['Artists', fmt(c.artists)], ['Discovery', pct(rep.discoveries?.discovery_rate || 0, 0)],
+    ],
+    heading: 'Top artists',
+    list: (rep.artists || []).map((a) => ({ name: a.name, count: a.plays, note: plural(a.plays, 'play') })),
+    grid: { columns: 2, width: 200, height: 200 },
+    tiles: Array.from({ length: 4 }, (_, i) => rep.albums?.[i]).map((a) => a ? { src: img.album(a.id), name: a.name, sub: a.artist } : {}),
+    facts: [
+      genre && `Top genre: ${genre.name}`,
+      hl.day_part && `${hl.day_part} (${pct(hl.day_part_share || 0)})`,
+      hl.explorer_style,
+      rep.overview.longest_streak && `Longest streak: ${plural(rep.overview.longest_streak, 'day')}`,
+    ],
   });
-  draw();
 }
 
-function openLogListenModal() {
-  const now = new Date();
-  const localISO = `${isoDate(now)}T${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-  const { el, close } = openModal('Log listen', html`
-    <form id="f-log" style="display:flex;flex-direction:column;gap:14px">
-      <label class="field">Artist<input type="text" name="artist" required autofocus placeholder="e.g. Radiohead"></label>
-      <label class="field">Track<input type="text" name="track" required placeholder="e.g. Reckoner"></label>
-      <label class="field">Album <span class="hint">optional</span><input type="text" name="album" placeholder="e.g. In Rainbows"></label>
-      <label class="field">Listened at<input type="datetime-local" name="at" value="${localISO}"></label>
-      <div class="row"><button class="primary">Add scrobble</button><button type="button" class="ghost" data-close>Cancel</button></div>
+function openLogListenModal({ artist, track, album } = {}) {
+  const { el, close } = openModal('Log a listen', html`
+    <form class="log-form">
+      <label class="field">Artist<input type="text" name="artist" required value="${artist}" placeholder="e.g. Radiohead"></label>
+      <label class="field">Track<input type="text" name="track" required value="${track}" placeholder="e.g. Reckoner"></label>
+      <label class="field">Album (optional)<input type="text" name="album" value="${album}" placeholder="e.g. In Rainbows"></label>
+      <label class="field">Listened at<input type="datetime-local" name="at" step="1" required value="${toField(nowSeconds())}"></label>
+      <div class="row"><button class="primary">Add listen</button><button type="button" class="ghost" data-close>Cancel</button></div>
     </form>`);
-  $('#f-log', el).addEventListener('submit', async (e) => {
+  const form = $('form', el);
+  form.elements[track ? 'at' : 'artist'].focus();
+  form.onsubmit = async (e) => {
     e.preventDefault();
-    const f = new FormData(e.target);
-    const atVal = f.get('at');
-    const ts = atVal ? Math.floor(new Date(atVal).getTime() / 1000) : Math.floor(Date.now() / 1000);
-    if (!Number.isFinite(ts) || ts <= 0) { toast('Invalid date/time', true); return; }
+    const f = new FormData(form);
+    const listened_at = fromField(f.get('at'));
+    if (!(listened_at > 0)) { toast('Invalid date/time', true); return; }
     try {
       const r = await api('/api/listens', {
         method: 'POST',
-        body: { artist: f.get('artist'), track: f.get('track'), album: f.get('album') || '', listened_at: ts },
+        body: { artist: f.get('artist'), track: f.get('track'), album: f.get('album'), listened_at },
       });
       close();
-      toast(r.accepted ? 'Scrobble added' : 'Duplicate scrobble skipped');
+      toast(r.accepted ? 'Listen added' : 'Already in your diary');
       await refreshMe();
-      render();
+      refresh();
     } catch (err) { toast(err.message, true); }
-  });
+  };
 }
 
-// global actions: love & delete
+// Correct the names of listens. A field that differs between them stays as it
+// is unless it is filled in. A single listen can change its time as well.
+function editListens(rows) {
+  const fields = ['artist', 'track', 'album'];
+  const shared = Object.fromEntries(fields.map(k => {
+    const values = new Set(rows.map(row => row.dataset[k]));
+    return [k, values.size === 1 ? [...values][0] : null];
+  }));
+  const single = rows.length === 1 && readEntry(rows[0]);
+  const input = (k, label) => html`<label class="field">${label}<input type="text" name="${k}" value="${shared[k] ?? ''}" ${shared[k] === null ? html`placeholder="Different values · leave empty to keep"` : k === 'album' ? '' : raw('required')}></label>`;
+  const { el, close } = openModal(single ? 'Edit listen' : 'Edit ' + plural(rows.length, 'listen'), html`
+    <form class="log-form">
+      ${input('artist', 'Artist')}${input('track', 'Track')}${input('album', 'Album')}
+      ${single ? html`<label class="field">Listened at<input type="datetime-local" name="at" step="1" required value="${toField(single.at)}"></label>` : ''}
+      <div class="row"><button class="primary">Save</button><button type="button" class="ghost" data-close>Cancel</button>
+        ${single ? html`<span class="spacer"></span><button type="button" class="danger" data-remove>Delete</button>` : ''}</div>
+    </form>`);
+  const form = $('form', el);
+  form.elements.artist.focus();
+  const remove = $('[data-remove]', form);
+  if (remove) remove.onclick = () => { close(); deleteEntries([single]); };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const change = {};
+    for (const k of fields) {
+      const value = form.elements[k].value.trim();
+      if (value !== (shared[k] ?? '')) change[k] = value;
+    }
+    // An hour can repeat when clocks change. Leave an untouched time alone.
+    if (single && form.elements.at.value !== toField(single.at)) change.listened_at = fromField(form.elements.at.value);
+    if (!Object.keys(change).length) { close(); return; }
+    const button = $('button.primary', form);
+    button.disabled = true;
+    try {
+      const { updated } = await api('/api/listens', { method: 'PATCH', body: rows.map(row => ({ id: entryID(readEntry(row)), ...change })) });
+      close();
+      toast(updated ? plural(updated, 'listen') + ' changed' : 'Nothing changed. Upper and lower case count as the same name.');
+      refresh();
+    } catch (err) {
+      toast(err.message, true);
+      button.disabled = false;
+    }
+  };
+}
+
+// Log an album from its first to its last track.
+async function openLogAlbumModal(album) {
+  const { el, close } = openModal('Log album', '<div class="loading"><div class="spinner"></div></div>', { wide: true });
+  let list;
+  try { list = await api(`/api/albums/${album.id}/tracklist`); }
+  catch (err) { close(); toast(err.message, true); return; }
+  if (!el.isConnected) return;
+  const known = list.tracks.map(t => t.duration_ms).filter(Boolean);
+  const typical = known.length ? known.reduce((a, b) => a + b, 0) / known.length : 240000;
+  const seconds = t => (t.duration_ms || typical) / 1000;
+  $('.modal-body', el).innerHTML = html`<form class="log-form">
+    <div class="muted small">${list.source === 'musicbrainz' ? 'Track list from MusicBrainz.' : 'No track list available. These are the tracks in your diary, most played first.'}</div>
+    <div class="album-pick">${list.tracks.map((t, i) => html`<label class="check"><input type="checkbox" name="track" value="${i}" checked> <span>${t.title}${t.artist !== album.artist ? html` <small class="muted">${t.artist}</small>` : ''}</span>
+      <time>${t.duration_ms ? Math.floor(t.duration_ms / 60000) + ':' + String(Math.floor(t.duration_ms / 1000) % 60).padStart(2, '0') : ''}</time></label>`)}</div>
+    <label class="field">Started at<input type="datetime-local" name="at" step="1" required></label>
+    <div class="muted small" role="status"></div>
+    <div class="row"><button class="primary">Add listens</button><button type="button" class="ghost" data-close>Cancel</button></div>
+  </form>`.s;
+  const form = $('form', el), at = form.elements.at, button = $('button.primary', form);
+  const chosen = () => $$('[name=track]', form).filter(b => b.checked).map(b => list.tracks[b.value]);
+  let touched = false;
+  function plan() {
+    let time = fromField(at.value);
+    return chosen().map(t => {
+      const listen = { artist: t.artist, track: t.title, album: album.title, recording_mbid: t.recording_mbid, duration_ms: t.duration_ms, listened_at: Math.round(time) };
+      time += seconds(t);
+      return { listen, end: time };
+    });
+  }
+  function update() {
+    // Until a time is chosen, the album has just finished.
+    if (!touched) at.value = toField(nowSeconds() - Math.ceil(chosen().reduce((n, t) => n + seconds(t), 0)));
+    const all = plan(), last = all.at(-1);
+    const error = !all.length ? 'Choose at least one track' : !(all[0].listen.listened_at > 0) ? 'Enter a date and time'
+      : last.listen.listened_at > nowSeconds() + 60 ? 'The last track would be in the future' : '';
+    button.disabled = !!error;
+    $('[role=status]', form).textContent = error || `${plural(all.length, 'track')} · ${fmtStamp(all[0].listen.listened_at)} – ${fmtClock(last.end)}`;
+  }
+  at.oninput = () => { touched = true; update(); };
+  $('.album-pick', form).onchange = update;
+  form.onsubmit = async e => {
+    e.preventDefault();
+    update();
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      const r = await api('/api/listens', { method: 'POST', body: plan().map(p => p.listen) });
+      close();
+      toast(r.accepted ? plural(r.accepted, 'listen') + ' added' : 'Already in your diary');
+      await refreshMe();
+      refresh();
+    } catch (err) {
+      toast(err.message, true);
+      button.disabled = false;
+    }
+  };
+  update();
+}
+
+// loved tracks, on any page
 document.addEventListener('click', async (e) => {
   const lb = e.target.closest('[data-love]');
   if (lb) {
@@ -509,20 +399,6 @@ document.addEventListener('click', async (e) => {
       await api(`/api/tracks/${id}/love`, { method: on ? 'PUT' : 'DELETE' });
       $$(`[data-love="${id}"]`).forEach((b) => { b.classList.toggle('on', on); b.title = on ? 'Unlove' : 'Love'; });
       toast(on ? 'Added to loved tracks' : 'Removed from loved tracks');
-    } catch (err) { toast(err.message, true); }
-    return;
-  }
-  const db = e.target.closest('[data-del]');
-  if (db) {
-    e.preventDefault();
-    if (!confirm('Delete this listen?')) return;
-    try {
-      await api(`/api/listens/${db.dataset.del}`, { method: 'DELETE' });
-      const row = db.closest('.lrow');
-      const group = row && row.closest('.day-group');
-      row && row.remove();
-      if (group && !group.querySelector('.lrow')) group.remove();
-      toast('Listen deleted');
     } catch (err) { toast(err.message, true); }
   }
 });
@@ -548,15 +424,14 @@ async function pageOverview(view, q) {
   const maxA = artists.items[0]?.plays || 1, maxT = tracks.items[0]?.plays || 1;
   const top1 = artists.items[0];
   const noData = c.listens === 0;
-  const notice = !ME.password_set && canEdit() ? html`<div class="notice">No password is set, so anyone who can reach this server can change your data. <a href="/settings">Set a password</a></div>` : '';
-  const firstRun = canEdit() && viewingCount() === 0 ? html`<div class="card" style="margin-bottom:24px"><div class="row wrap"><div><h2>No listens yet</h2><div class="muted">Import from Last.fm or ListenBrainz, or point a scrobbler at this server.</div></div><span class="spacer"></span><a class="btn" href="/settings#scrobbling">Connect a scrobbler</a><button class="primary" data-go="/import">Import history</button></div></div>` : '';
+  const firstRun = canEdit() && viewingCount() === 0 ? html`<div class="card" style="margin-bottom:24px"><div class="row wrap"><div><h2>No listens yet</h2><div class="muted">Import from Last.fm or ListenBrainz, or point a scrobbler at this server.</div></div><span class="spacer"></span><a class="btn" href="/devices">Connect a scrobbler</a><button class="primary" data-go="/import">Import history</button></div></div>` : '';
 
   view.innerHTML = html`
-  ${notice}${firstRun}
+  ${passwordNotice()}${firstRun}
   <div id="np-slot"></div>
   <div class="page-head">
     <div><h1 class="page-title">${r.label}</h1></div>
-    ${periodControl(r, pq)}
+    <div class="row wrap">${periodControl(r, pq)}${canEdit() ? html`<button class="primary small" data-log>${raw(icons.plus)} Log a listen</button>` : ''}</div>
   </div>
   <div class="stats">
     ${statCard('Scrobbles', fmt(c.listens), c.listens, hasPrev ? p.listens : undefined, '', hasPrev ? fmt(p.listens) : undefined)}
@@ -608,6 +483,7 @@ async function pageOverview(view, q) {
   </section>` : ''}
   `}`.s;
   bindPeriod(view, pq);
+  $('[data-log]', view)?.addEventListener('click', () => openLogListenModal());
   const colBtn = $('#btn-collage', view);
   colBtn && colBtn.addEventListener('click', () => openCollageModal(rp.toString(), r.label));
 }
@@ -627,7 +503,7 @@ async function pageCharts(view, q, kind) {
     <div class="tabs" style="align-items:center">${['artists', 'albums', 'tracks'].map((k) => html`<a href="${uHref(`/charts/${k}`)}?${pq}" class="${k === kind ? 'on' : ''}">${k[0].toUpperCase() + k.slice(1)}</a>`)}
       ${kind === 'albums' && first.items.length ? html`<span class="spacer"></span><button class="btn small" id="btn-collage" style="margin-bottom:6px">Collage</button>` : ''}</div>
     <div class="rlist" id="chart-list">${first.items.length ? first.items.map((it) => topRow(kind, it, max, { showMove: hasPrev })) : empty('No listens in this period')}</div>
-    ${first.total > limit ? html`<div style="text-align:center;margin-top:20px"><button class="btn" id="more">Show more</button></div>` : ''}
+    ${first.total > limit ? html`<div style="text-align:center;margin-top:20px"><button class="btn" id="more">Load more</button></div>` : ''}
   `.s;
   bindPeriod(view, pq);
   const colBtn = $('#btn-collage', view);
@@ -683,148 +559,31 @@ function listenFilterBanner(res, q) {
   return '';
 }
 
-async function pageListens(view, q) {
-  const artistId = q.get('artist_id') || '';
-  const albumId = q.get('album_id') || '';
-  const trackId = q.get('track_id') || '';
-  const from = q.get('from') || '';
-  const to = q.get('to') || '';
-  const order = q.get('order') === 'asc' ? 'asc' : 'desc';
-  const hasEntity = !!(artistId || albumId || trackId);
-  const hasDates = !!(from || to);
-  const filtered = hasEntity || hasDates;
-
-  const apiUrl = (cursor) => {
-    const p = new URLSearchParams({ limit: '100' });
-    if (artistId) p.set('artist_id', artistId);
-    if (albumId) p.set('album_id', albumId);
-    if (trackId) p.set('track_id', trackId);
-    if (from) p.set('from', from);
-    if (to) p.set('to', to);
-    if (order === 'asc') p.set('order', 'asc');
-    if (cursor) {
-      if (order === 'asc') { p.set('after', cursor.ts); p.set('after_id', cursor.id); }
-      else { p.set('before', cursor.ts); p.set('before_id', cursor.id); }
-    }
-    return dpath('/api/listens?' + p.toString());
-  };
-  const link = (changes) => {
-    const p = new URLSearchParams(q);
-    for (const [k, v] of Object.entries(changes)) {
-      if (v === null || v === '') p.delete(k); else p.set(k, v);
-    }
-    const s = p.toString();
-    const base = uHref('/listens');
-    return s ? base + '?' + s : base;
-  };
-
-  const first = await api(apiUrl(null));
-  const fmtRange = () => {
-    if (from && to && from === to) return dateFmt.format(new Date(from + 'T12:00'));
-    if (from && to) return `${dateFmt.format(new Date(from + 'T12:00'))} – ${dateFmt.format(new Date(to + 'T12:00'))}`;
-    if (from) return `from ${dateFmt.format(new Date(from + 'T12:00'))}`;
-    if (to) return `until ${dateFmt.format(new Date(to + 'T12:00'))}`;
-    return '';
-  };
-  const rangeText = fmtRange();
-  const entityName = first.track?.title || first.album?.title || first.artist?.name || '';
-  const title = entityName ? `Listens · ${entityName}` : 'Listens';
-
-  const exportHref = (fmtName) => {
-    const p = new URLSearchParams({ format: fmtName });
-    if (artistId) p.set('artist_id', artistId);
-    if (albumId) p.set('album_id', albumId);
-    if (trackId) p.set('track_id', trackId);
-    if (from) p.set('from', from);
-    if (to) p.set('to', to);
-    if (order === 'asc') p.set('order', 'asc');
-    return dpath('/api/export?' + p.toString());
-  };
-
-  view.innerHTML = html`
-    <div class="page-head">
-      <div>
-        <h1 class="page-title">${title}</h1>
-        <div class="page-sub">${plural(first.total, 'scrobble')}${rangeText ? ` · ${rangeText}` : (filtered ? '' : ' in this diary')}</div>
-      </div>
-      <div class="listen-controls">
-        ${canEdit() ? html`<button class="primary small" id="log-listen">${raw(icons.plus)} Log listen</button>` : ''}
-        <div class="seg">
-          <button data-go="${link({ order: null })}" class="${order === 'desc' ? 'on' : ''}">Newest</button>
-          <button data-go="${link({ order: 'asc' })}" class="${order === 'asc' ? 'on' : ''}">Oldest</button>
-        </div>
-        <form class="row wrap date-range" id="lf-dates">
-          <input type="date" name="from" value="${from}" aria-label="From date">
-          <span class="faint">–</span>
-          <input type="date" name="to" value="${to}" aria-label="To date">
-          <button class="btn small">Apply</button>
-          ${hasDates ? html`<a class="ghost small btn" href="${link({ from: null, to: null })}">Clear dates</a>` : ''}
-        </form>
-        ${first.total > 0 ? html`<span class="export-btns"><a class="ghost small btn" href="${exportHref('csv')}" title="Export matching listens as CSV">CSV</a><a class="ghost small btn" href="${exportHref('jsonl')}" title="Export matching listens as ListenBrainz JSONL">JSONL</a></span>` : ''}
-      </div>
-    </div>
-    ${listenFilterBanner(first, q)}
-    ${!filtered && order === 'desc' ? html`<div id="np-slot"></div>` : ''}
-    <div id="listens"></div>
-    <div id="sentinel" class="loading" style="min-height:120px"><div class="spinner"></div></div>`.s;
-
-  const logBtn = $('#log-listen', view);
-  logBtn && logBtn.addEventListener('click', openLogListenModal);
-
-  $('#lf-dates', view).addEventListener('submit', (e) => {
-    e.preventDefault();
-    const f = new FormData(e.target);
-    const fv = f.get('from') || '', tv = f.get('to') || '';
-    if (fv && tv && fv > tv) { toast('Start date must be before end date', true); return; }
-    navigate(link({ from: fv || null, to: tv || null }));
+function pageListens(view, q) {
+  const exports = params => ['csv', 'jsonl'].map(format => {
+    const p = new URLSearchParams(params);
+    p.set('format', format);
+    return [format === 'csv' ? 'CSV' : 'JSON', dpath('/api/export?' + p)];
   });
-
-  const box = $('#listens', view), sentinel = $('#sentinel', view);
-  let cursor = null, done = false, busy = false;
-  const finish = () => {
-    done = true;
-    if (box.children.length) {
-      sentinel.innerHTML = `<span class="faint">${order === 'asc' ? 'No newer listens.' : 'No older listens.'}</span>`;
-    } else if (filtered) {
-      sentinel.innerHTML = empty('No listens match this filter', html`<a href="${uHref('/listens')}">Show all listens</a>`).s;
-    } else {
-      sentinel.innerHTML = empty('No listens yet', 'Import your history or connect a scrobbler.').s;
-    }
-  };
-  const consume = (res) => {
-    const ls = res.listens || [];
-    if (ls.length) {
-      appendListens(box, ls);
-      const last = ls[ls.length - 1];
-      cursor = { ts: last.listened_at, id: last.id };
-    }
-    if (!res.has_more || !ls.length) finish();
-  };
-  consume(first);
-
-  const load = async () => {
-    if (busy || done) return;
-    busy = true;
-    try {
-      const res = await api(apiUrl(cursor));
-      consume(res);
-    } catch (err) {
-      toast(err.message, true);
-      done = true;
-      sentinel.innerHTML = '';
-    } finally {
-      busy = false;
-    }
-    if (!done && sentinel.isConnected && sentinel.getBoundingClientRect().top < window.innerHeight + 400) load();
-  };
-  const io = new IntersectionObserver((es) => es.some((e) => e.isIntersecting) && load(), { rootMargin: '600px' });
-  currentCleanup = () => io.disconnect();
-  view._afterAttach = () => {
-    if (!done) {
-      io.observe(sentinel);
-      if (sentinel.getBoundingClientRect().top < window.innerHeight + 400) load();
-    }
-  };
+  return historyPage(view, q, {
+    title: 'Listens', search: 'listens', period: 'all',
+    summary: data => plural(data.total, 'listen'),
+    url: params => dpath('/api/listens?' + params),
+    entries: data => data.listens || [],
+    cursor(data, params) {
+      const last = data.has_more && data.listens?.at(-1);
+      if (!last) return false;
+      const key = params.get('order') === 'asc' ? 'after' : 'before';
+      params.set(key, last.listened_at);
+      params.set(key + '_id', last.id);
+      return true;
+    },
+    row: listenRow,
+    logs: [['Log a listen', () => openLogListenModal()]],
+    exports,
+    banner: data => listenFilterBanner(data, q),
+    empty: empty('No listens yet', html`<a href="/import">Import your history</a> or <a href="/devices">connect a scrobbler</a>.`),
+  });
 }
 
 async function pageDiscoveries(view, q) {
@@ -932,40 +691,37 @@ function entityListensBlock(kind, id, total, list, r, tl) {
   return html`<section class="section" id="entity-scrobbles">
     <div class="section-head">
       <h2>Scrobbles <span class="faint small" style="font-weight:500">${fmt(total)}</span></h2>
-      <a class="more" href="${listensHref({ [kind]: id, ...rd })}">All scrobbles</a>
+      <div class="row">${selectButton()}<a class="more" href="${listensHref({ [kind]: id, ...rd })}">All scrobbles</a></div>
     </div>
-    <div id="entity-listens">${raw(groupByDay(list, null).html)}</div>
+    <div id="entity-listens"></div>
     ${more ? html`<div style="text-align:center;margin-top:20px"><button class="btn" id="more-listens">Load more</button></div>` : ''}
   </section>`;
 }
-function bindEntityListens(view, kind, id, list, r) {
+async function bindEntityListens(view, kind, id, list, r) {
   const btn = $('#more-listens', view);
   const box = $('#entity-listens', view);
-  if (!btn || !box || !list || !list.length) return;
+  if (!box) return;
+  bindSelect(view, box);
+  appendDays(box, list, listenRow);
   let last = list[list.length - 1];
   const minParam = r && r.period !== 'all' && r.from ? `&after=${r.from}` : '';
-  btn.addEventListener('click', async () => {
+  const load = async (limit) => {
+    const res = await dapi(`/api/listens?${kind}=${id}&limit=${limit}${minParam}&before=${last.listened_at}&before_id=${last.id}`);
+    const ls = res.listens || [];
+    appendDays(box, ls, listenRow);
+    last = ls[ls.length - 1] || last;
+    if (!res.has_more || !ls.length) btn.remove();
+  };
+  if (!btn) return;
+  btn.onclick = async () => {
     btn.disabled = true;
     btn.textContent = 'Loading…';
-    try {
-      const res = await dapi(`/api/listens?${kind}=${id}&limit=50${minParam}&before=${last.listened_at}&before_id=${last.id}`);
-      const ls = res.listens || [];
-      if (ls.length) {
-        appendListens(box, ls);
-        last = ls[ls.length - 1];
-      }
-      if (!res.has_more || !ls.length) {
-        btn.remove();
-      } else {
-        btn.disabled = false;
-        btn.textContent = 'Load more';
-      }
-    } catch (err) {
-      toast(err.message, true);
-      btn.disabled = false;
-      btn.textContent = 'Load more';
-    }
-  });
+    try { await load(50); } catch (err) { toast(err.message, true); }
+    btn.disabled = false;
+    btn.textContent = 'Load more';
+  };
+  const missing = (view._keep?.rows || 0) - list.length;
+  if (missing > 0) await load(Math.min(missing, 1000));
 }
 const LINK_NAMES = { homepage: 'Website', bandcamp: 'Bandcamp', discogs: 'Discogs', spotify: 'Spotify', soundcloud: 'SoundCloud', youtube: 'YouTube', lastfm: 'Last.fm', instagram: 'Instagram', musicbrainz: 'MusicBrainz' };
 
@@ -1077,7 +833,7 @@ async function pageArtist(view, q, id) {
       }
     });
   }
-  bindEntityListens(view, 'artist_id', a.id, d.recent, r);
+  await bindEntityListens(view, 'artist_id', a.id, d.recent, r);
   bindRefresh(view, 'artists', id);
 }
 
@@ -1102,7 +858,7 @@ async function pageAlbum(view, q, id) {
   const maxT = d.tracks[0]?.plays || 1;
   view.innerHTML = html`
     <div class="ent-hero album"><div class="bg blur" style="background-image:url('${img.album(a.id)}')"></div>
-      ${canEdit() ? html`<div class="acts"><button class="icon-btn" id="refresh" title="Refresh metadata">${raw(icons.refresh)}</button></div>` : ''}
+      ${canEdit() ? html`<div class="acts"><button class="btn small" data-log-album>${raw(icons.plus)} Log album</button><button class="icon-btn" id="refresh" title="Refresh metadata">${raw(icons.refresh)}</button></div>` : ''}
       <div class="in"><img class="pic" src="${img.album(a.id)}" alt="">
         <div><div class="kicker">${[info.type || 'Album', ...(info.secondary_types || [])].join(' · ')}</div><h1>${a.title}</h1>
           <div class="meta"><a href="${uHref(`/artist/${a.artist_id}`)}"><b>${a.artist}</b></a>${info.year ? html`<span>${info.year}</span>` : ''}
@@ -1124,8 +880,9 @@ async function pageAlbum(view, q, id) {
     </div>
     ${entityListensBlock('album_id', a.id, totalPlays, d.recent, r, d.timeline)}`}`.s;
   bindPeriod(view, pq, { persist: false });
-  bindEntityListens(view, 'album_id', a.id, d.recent, r);
+  await bindEntityListens(view, 'album_id', a.id, d.recent, r);
   bindRefresh(view, 'albums', id);
+  $('[data-log-album]', view)?.addEventListener('click', () => openLogAlbumModal(a));
 }
 
 async function pageTrack(view, q, id) {
@@ -1147,7 +904,7 @@ async function pageTrack(view, q, id) {
             ${t.mbid ? html`<a href="https://musicbrainz.org/recording/${t.mbid}" target="_blank" rel="noopener">MusicBrainz ↗</a>` : ''}
             ${t.loved_at ? html`<span>loved ${fmtDate(t.loved_at)}</span>` : ''}</div>
         </div>
-        ${canEdit() ? html`<div>${loveBtn(t.id, !!t.loved_at)}</div>` : ''}
+        ${canEdit() ? html`<div class="row"><button class="btn small" data-log>${raw(icons.plus)} Log a listen</button>${loveBtn(t.id, !!t.loved_at)}</div>` : ''}
       </div>
     </div>
     <div class="ent-toolbar">
@@ -1158,7 +915,8 @@ async function pageTrack(view, q, id) {
     ${d.timeline ? html`<section class="section card"><div class="section-head"><h2>Listening history</h2></div>${barChart(d.timeline.buckets, { unit: d.timeline.unit, h: 170, link: (b) => b.from ? listensHref({ track_id: t.id, from: b.from, to: b.to }) : '' })}</section>` : ''}
     ${totalPlays === 0 ? html`<div class="card section">${empty('No listens in this period')}</div>` : entityListensBlock('track_id', t.id, totalPlays, d.recent, r, d.timeline)}`.s;
   bindPeriod(view, pq, { persist: false });
-  bindEntityListens(view, 'track_id', t.id, d.recent, r);
+  $('[data-log]', view)?.addEventListener('click', () => openLogListenModal({ artist: t.artist, track: t.title, album: t.album }));
+  await bindEntityListens(view, 'track_id', t.id, d.recent, r);
 }
 
 async function pageExplore(view, q) {
@@ -1320,28 +1078,12 @@ async function pageReports(view, q, pathPeriod) {
   const albums = rep.albums || [];
   const tracks = rep.tracks || [];
   const noData = c.listens === 0;
-  const kindTitle = period === 'year' ? 'Yearly report' : period === 'month' ? 'Monthly report' : 'Weekly report';
-  const prevLabel = period === 'year' ? 'Last year' : period === 'month' ? 'Last month' : 'Last week';
 
   const heroImg = artists[0] ? img.artist(artists[0].id) : (albums[0] ? img.album(albums[0].id) : '');
   const maxA = artists[0]?.plays || 1;
   const maxT = tracks[0]?.plays || 1;
   const maxG = ins.genres?.[0]?.plays || 1;
   const repHref = (per, dt) => uHref(`/reports/${per}`) + (dt ? `?date=${encodeURIComponent(dt)}` : '');
-
-  // Compute anchor for "Last week/month/year" quick jump
-  const now = new Date();
-  let lastDoneDate = '';
-  if (period === 'week') {
-    const d = new Date(now);
-    d.setDate(d.getDate() - 7);
-    lastDoneDate = isoDate(d);
-  } else if (period === 'month') {
-    const d = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-    lastDoneDate = isoDate(d);
-  } else {
-    lastDoneDate = `${now.getFullYear() - 1}-01-01`;
-  }
 
   const chips = [];
   if (hl.day_part) chips.push(html`<span class="rep-chip"><b>${hl.day_part}</b> ${pct(hl.day_part_share || 0)}</span>`);
@@ -1368,30 +1110,14 @@ async function pageReports(view, q, pathPeriod) {
   const qs = '?' + pq.toString();
 
   view.innerHTML = html`
-    <div class="page-head">
-      <div>
-        <h1 class="page-title">Reports</h1>
-        <div class="page-sub">Weekly, monthly &amp; yearly listening recaps</div>
-      </div>
-      <div class="period">
-        <div class="seg">
-          ${['week', 'month', 'year'].map((k) => html`<button class="${k === period ? 'on' : ''}" data-rep-period="${k}">${k[0].toUpperCase() + k.slice(1)}</button>`)}
-        </div>
-        <div class="period-nav">
-          <a class="icon-btn" href="${repHref(period, r.prev)}" title="Previous ${period}">${raw(icons.left)}</a>
-          <span class="period-label" style="display:inline-flex;align-items:center">${r.label}</span>
-          ${r.next ? html`<a class="icon-btn" href="${repHref(period, r.next)}" title="Next ${period}">${raw(icons.right)}</a>` : html`<button class="icon-btn" disabled>${raw(icons.right)}</button>`}
-        </div>
-        ${!date ? html`<a class="btn small" href="${repHref(period, lastDoneDate)}">${prevLabel}</a>` : html`<a class="btn small" href="${repHref(period, '')}">Current</a>`}
-      </div>
-    </div>
+    ${reportHead(r, date, repHref, 'Weekly, monthly & yearly listening recaps')}
 
     <div class="rep-hero">
       ${heroImg ? html`<div class="bg" style="background-image:url('${heroImg}')"></div>` : ''}
       <div class="in">
         <div class="row wrap" style="align-items:flex-start">
           <div>
-            <div class="kicker">${kindTitle}</div>
+            <div class="kicker">${reportKinds[period]}</div>
             <h1>${r.label}</h1>
           </div>
           <span class="spacer"></span>
@@ -1517,325 +1243,44 @@ async function pageReports(view, q, pathPeriod) {
       </section>` : ''}
     `}`.s;
 
-  $$('[data-rep-period]', view).forEach((b) => b.addEventListener('click', () => {
-    navigate(repHref(b.dataset.repPeriod, ''));
-  }));
+  bindPeriod(view, q, { persist: false });
   const colBtn = $('#rep-collage', view);
   colBtn && colBtn.addEventListener('click', () => openCollageModal(pq.toString(), r.label));
   const cardBtn = $('#rep-card', view);
   cardBtn && cardBtn.addEventListener('click', () => openReportCardModal(rep));
 }
 
-async function pageBadges(view, q) {
+function pageBadges(view, q) {
   const user = VIEW_USER || ME?.username;
-  const isPublic = VIEW_USER ? !!ME?.viewing?.public : !!ME?.public;
-  const origin = location.origin;
-
-  if (!user || !isPublic) {
-    view.innerHTML = html`
-      <div class="page-head">
-        <div>
-          <h1 class="page-title">Badges &amp; signatures</h1>
-          <div class="page-sub">Live SVG and PNG widgets for forum signatures, GitHub READMEs, and websites</div>
-        </div>
-      </div>
-      <div class="card">
-        <h3>Public profile required</h3>
-        <p class="muted" style="margin:8px 0 16px">Embeddable badges and album collages are only served for public profiles so private diaries never leak data.</p>
-        ${canEdit() ? html`<div class="row wrap"><button class="primary" id="make-pub">Make my profile public</button><a class="btn" href="/settings">Open Settings</a></div>` : ''}
-      </div>`.s;
-    const mp = $('#make-pub', view);
-    mp && mp.addEventListener('click', async () => {
-      mp.disabled = true;
-      try {
-        await api('/api/settings', { method: 'PUT', body: { public: '1' } });
-        await refreshMe();
-        toast('Profile is now public');
-        render();
-      } catch (err) {
-        toast(err.message, true);
-        mp.disabled = false;
-      }
-    });
-    return;
-  }
-
-  const state = {
-    kind: q.get('kind') || 'now-playing',
-    ext: q.get('ext') || 'svg',
-    theme: q.get('theme') || 'dark',
-    accent: q.get('accent') || '',
-    border: q.get('border') !== '0',
-    width: q.get('width') || '440',
-    limit: q.get('limit') || '5',
-    type: q.get('type') || 'artists',
-    period: q.get('period') || '7d',
-    mode: q.get('mode') || 'now',
-    grid: q.get('grid') || '3x3',
-    titles: q.get('titles') !== '0',
-    plays: q.get('plays') === '1',
-    checker: false,
-  };
-  if (!['now-playing', 'recent', 'top', 'stats', 'pill', 'collage'].includes(state.kind)) state.kind = 'now-playing';
-
-  const kinds = [
-    ['now-playing', 'Now playing'],
-    ['recent', 'Recent tracks'],
-    ['top', 'Top charts'],
-    ['stats', 'Stats card'],
-    ['pill', 'Micro pill'],
-    ['collage', 'Album collage'],
-  ];
-  const presets = [
-    ['', '#ff6f4e', 'Default'],
-    ['4fd1b2', '#4fd1b2', 'Mint'],
-    ['6b9eff', '#6b9eff', 'Blue'],
-    ['c084fc', '#c084fc', 'Violet'],
-    ['f59e0b', '#f59e0b', 'Amber'],
-    ['ff4f7b', '#ff4f7b', 'Rose'],
-  ];
-  const periods = [
-    ['7d', 'Last 7 days'],
-    ['30d', 'Last 30 days'],
-    ['90d', 'Last 90 days'],
-    ['365d', 'Last 365 days'],
-    ['week', 'This week'],
-    ['month', 'This month'],
-    ['year', 'This year'],
-    ['all', 'All time'],
-  ];
-
-  const profileURL = `${origin}/u/${encodeURIComponent(user)}`;
-  const buildPath = (st = state) => {
-    const ext = st.ext === 'jpg' && st.kind !== 'collage' ? 'png' : st.ext;
-    const p = new URLSearchParams();
-    if (st.kind !== 'collage') {
-      if (st.theme && st.theme !== 'dark') p.set('theme', st.theme);
-      if (st.accent && /^[0-9a-fA-F]{6}$/.test(st.accent)) p.set('accent', st.accent.toLowerCase());
-      if (!st.border && st.kind !== 'pill') p.set('border', '0');
-      if (st.kind !== 'pill' && st.width && st.width !== '440') p.set('width', st.width);
-    }
-    if (st.kind === 'recent' && st.limit !== '5') p.set('limit', st.limit);
-    if (st.kind === 'top') {
-      if (st.type !== 'artists') p.set('type', st.type);
-      if (st.period !== '7d') p.set('period', st.period);
-      if (st.limit !== '5') p.set('limit', st.limit);
-    }
-    if (st.kind === 'stats' && st.period !== 'all') p.set('period', st.period);
-    if (st.kind === 'pill') {
-      if (st.mode !== 'now') p.set('mode', st.mode);
-      if (st.mode !== 'now') {
-        const defP = st.mode === 'scrobbles' ? 'all' : '7d';
-        if (st.period !== defP) p.set('period', st.period);
-      }
-    }
-    if (st.kind === 'collage') {
-      if (st.grid !== '3x3') p.set('grid', st.grid);
-      if (st.period !== '7d') p.set('period', st.period);
-      if (!st.titles) p.set('titles', '0');
-      if (st.plays) p.set('plays', '1');
-    }
-    const qs = p.toString();
-    return `/u/${encodeURIComponent(user)}/badge/${st.kind}.${ext}${qs ? '?' + qs : ''}`;
-  };
-
-  const renderBuilder = () => {
-    if (state.ext === 'jpg' && state.kind !== 'collage') state.ext = 'png';
-    const relURL = buildPath();
-    const fullURL = origin + relURL;
-    const alt = `${user}'s musicdiary`;
-    const md = `[![${alt}](${fullURL})](${profileURL})`;
-    const bb = `[url=${profileURL}][img]${fullURL}[/img][/url]`;
-    const htmlCode = `<a href="${profileURL}"><img src="${fullURL}" alt="${alt}"></a>`;
-    const isCollage = state.kind === 'collage';
-    const isPill = state.kind === 'pill';
-
-    view.innerHTML = html`
-      <div class="page-head">
-        <div>
-          <h1 class="page-title">Badges &amp; signatures</h1>
-          <div class="page-sub">Live embeddable images for <b>@${user}</b> · SVG for GitHub &amp; web, PNG/JPEG for forums &amp; BBCode</div>
-        </div>
-        <a class="btn small" href="${uHref('/reports')}">Listening reports</a>
-      </div>
-
-      <div class="tabs" id="b-kinds">
-        ${kinds.map(([k, label]) => html`<a href="#" data-kind="${k}" class="${k === state.kind ? 'on' : ''}">${label}</a>`)}
-      </div>
-
-      <div class="badge-layout">
-        <div class="card badge-controls">
-          <div>
-            <div class="faint small" style="margin-bottom:6px;font-weight:600">Format</div>
-            <div class="seg" id="b-ext">
-              <button data-ext="svg" class="${state.ext === 'svg' ? 'on' : ''}">SVG</button>
-              <button data-ext="png" class="${state.ext === 'png' ? 'on' : ''}">PNG</button>
-              ${isCollage ? html`<button data-ext="jpg" class="${state.ext === 'jpg' ? 'on' : ''}">JPEG</button>` : ''}
-            </div>
-          </div>
-
-          ${!isCollage ? html`
-          <div>
-            <div class="faint small" style="margin-bottom:6px;font-weight:600">Theme</div>
-            <div class="seg" id="b-theme">
-              <button data-theme="dark" class="${state.theme === 'dark' ? 'on' : ''}">Dark</button>
-              <button data-theme="light" class="${state.theme === 'light' ? 'on' : ''}">Light</button>
-              <button data-theme="transparent" class="${state.theme === 'transparent' ? 'on' : ''}">Transparent</button>
-            </div>
-          </div>
-          <div>
-            <div class="faint small" style="margin-bottom:6px;font-weight:600">Accent</div>
-            <div class="swatches">
-              ${presets.map(([hex, css, name]) => html`<button type="button" class="swatch ${state.accent.toLowerCase() === hex ? 'on' : ''}" data-acc="${hex}" style="background:${css}" title="${name}"></button>`)}
-              <input type="text" id="b-acc-hex" value="${state.accent}" placeholder="hex" maxlength="6" style="width:76px;padding:4px 8px;font:12px var(--mono)">
-            </div>
-          </div>` : ''}
-
-          ${state.kind === 'top' ? html`
-          <label class="field">Chart
-            <select id="b-type">
-              ${[['artists', 'Top artists'], ['albums', 'Top albums'], ['tracks', 'Top tracks']].map(([v, l]) => html`<option value="${v}" ${state.type === v ? raw('selected') : ''}>${l}</option>`)}
-            </select>
-          </label>` : ''}
-
-          ${isPill ? html`
-          <label class="field">Content
-            <select id="b-mode">
-              ${[['now', 'Now playing / Last played'], ['scrobbles', 'Scrobble count'], ['top-artist', 'Top artist'], ['top-album', 'Top album']].map(([v, l]) => html`<option value="${v}" ${state.mode === v ? raw('selected') : ''}>${l}</option>`)}
-            </select>
-          </label>` : ''}
-
-          ${(state.kind === 'top' || state.kind === 'stats' || isCollage || (isPill && state.mode !== 'now')) ? html`
-          <label class="field">Period
-            <select id="b-period">
-              ${periods.map(([v, l]) => html`<option value="${v}" ${state.period === v ? raw('selected') : ''}>${l}</option>`)}
-            </select>
-          </label>` : ''}
-
-          ${(state.kind === 'recent' || state.kind === 'top') ? html`
-          <label class="field">Rows
-            <select id="b-limit">
-              ${['3', '5', '8', '10'].map((n) => html`<option value="${n}" ${state.limit === n ? raw('selected') : ''}>${n} items</option>`)}
-            </select>
-          </label>` : ''}
-
-          ${isCollage ? html`
-          <label class="field">Grid
-            <select id="b-grid">
-              ${[['3x3', '3×3 square (9 albums)'], ['4x4', '4×4 square (16 albums)'], ['5x5', '5×5 square (25 albums)'], ['5x1', '5×1 signature banner'], ['4x2', '4×2 wide banner']].map(([v, l]) => html`<option value="${v}" ${state.grid === v ? raw('selected') : ''}>${l}</option>`)}
-            </select>
-          </label>
-          <label class="check"><input type="checkbox" id="b-titles" ${state.titles ? raw('checked') : ''}> Show titles &amp; artists</label>
-          <label class="check"><input type="checkbox" id="b-plays" ${state.plays ? raw('checked') : ''}> Show play counts</label>` : ''}
-
-          ${(!isCollage && !isPill) ? html`
-          <label class="field">Width
-            <select id="b-width">
-              ${[['360', 'Compact (360px)'], ['440', 'Standard (440px)'], ['540', 'Wide (540px)']].map(([v, l]) => html`<option value="${v}" ${state.width === v ? raw('selected') : ''}>${l}</option>`)}
-            </select>
-          </label>
-          <label class="check"><input type="checkbox" id="b-border" ${state.border ? raw('checked') : ''}> Show border</label>` : ''}
-        </div>
-
-        <div>
-          <div class="badge-stage ${state.checker || state.theme === 'transparent' ? 'checker' : ''}" id="b-stage">
-            <img src="${relURL}" alt="${alt}" id="b-preview">
-            <div class="row wrap">
-              <a class="btn small" href="${relURL}" target="_blank" rel="noopener">Open image ↗</a>
-              <a class="btn small" href="${relURL}" download="musicdiary-${state.kind}.${state.ext}">Download</a>
-              <label class="check small"><input type="checkbox" id="b-checker" ${state.checker || state.theme === 'transparent' ? raw('checked') : ''}> Checkerboard</label>
-            </div>
-          </div>
-
-          <div class="card" style="margin-top:16px">
-            <h3>Embed codes</h3>
-            <div class="snippet-list">
-              ${[
-                ['Markdown (GitHub README)', md],
-                ['BBCode (forum signatures)', bb],
-                ['HTML', htmlCode],
-                ['Direct image URL', fullURL],
-              ].map(([lbl, code]) => html`
-                <div class="snippet">
-                  <span class="faint small">${lbl}</span>
-                  <div class="row"><code>${code}</code><button type="button" class="icon-btn" data-copy="${code}" title="Copy">${raw(icons.copy)}</button></div>
-                </div>`)}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <section class="section">
-        <div class="section-head"><h2>Presets</h2><span class="faint small">Click any preview to customize</span></div>
-        <div class="badge-gallery">
-          ${[
-            ['Now playing card', 'Live track or last scrobble', { kind: 'now-playing', ext: 'svg', theme: 'dark', border: true, width: '440' }],
-            ['Recent tracks', 'Last 5 scrobbles', { kind: 'recent', ext: 'svg', theme: 'dark', border: true, width: '440', limit: '5' }],
-            ['Top artists (7d)', 'Weekly chart bars', { kind: 'top', ext: 'svg', theme: 'dark', border: true, width: '440', type: 'artists', period: '7d', limit: '5' }],
-            ['All-time stats', 'Profile summary card', { kind: 'stats', ext: 'svg', theme: 'dark', border: true, width: '440', period: 'all' }],
-            ['Now playing pill', 'Compact README badge', { kind: 'pill', ext: 'svg', theme: 'dark', mode: 'now' }],
-            ['5×1 signature strip', 'Forum banner collage (PNG)', { kind: 'collage', ext: 'png', grid: '5x1', period: '7d', titles: true, plays: false }],
-          ].map(([t, s, cfg], idx) => html`
-            <button type="button" class="bgal-item" data-preset="${idx}">
-              <div><div class="t">${t}</div><div class="s">${s}</div></div>
-              <img src="${buildPath(cfg)}" loading="lazy" alt="${t}">
-            </button>`)}
-        </div>
-      </section>`.s;
-
-    const presetConfigs = [
-      { kind: 'now-playing', ext: 'svg', theme: 'dark', accent: '', border: true, width: '440' },
-      { kind: 'recent', ext: 'svg', theme: 'dark', accent: '', border: true, width: '440', limit: '5' },
-      { kind: 'top', ext: 'svg', theme: 'dark', accent: '', border: true, width: '440', type: 'artists', period: '7d', limit: '5' },
-      { kind: 'stats', ext: 'svg', theme: 'dark', accent: '', border: true, width: '440', period: 'all' },
-      { kind: 'pill', ext: 'svg', theme: 'dark', accent: '', mode: 'now' },
-      { kind: 'collage', ext: 'png', grid: '5x1', period: '7d', titles: true, plays: false },
-    ];
-
-    $$('#b-kinds a', view).forEach((a) => a.addEventListener('click', (e) => {
-      e.preventDefault();
-      state.kind = a.dataset.kind;
-      if (state.kind === 'stats' && !q.get('period')) state.period = 'all';
-      if (state.kind === 'collage' && state.ext === 'svg') state.ext = 'png';
-      renderBuilder();
-    }));
-    $$('#b-ext button', view).forEach((b) => b.addEventListener('click', () => { state.ext = b.dataset.ext; renderBuilder(); }));
-    $$('#b-theme button', view).forEach((b) => b.addEventListener('click', () => { state.theme = b.dataset.theme; renderBuilder(); }));
-    $$('.swatch', view).forEach((b) => b.addEventListener('click', () => { state.accent = b.dataset.acc; renderBuilder(); }));
-    const accIn = $('#b-acc-hex', view);
-    accIn && accIn.addEventListener('change', () => {
-      const v = accIn.value.replace(/^#/, '').trim();
-      state.accent = /^[0-9a-fA-F]{6}$/.test(v) ? v.toLowerCase() : '';
-      renderBuilder();
-    });
-    const bindSel = (id, key) => { const el = $(id, view); el && el.addEventListener('change', () => { state[key] = el.value; renderBuilder(); }); };
-    bindSel('#b-type', 'type');
-    bindSel('#b-mode', 'mode');
-    bindSel('#b-period', 'period');
-    bindSel('#b-limit', 'limit');
-    bindSel('#b-grid', 'grid');
-    bindSel('#b-width', 'width');
-    const bindChk = (id, key) => { const el = $(id, view); el && el.addEventListener('change', () => { state[key] = el.checked; renderBuilder(); }); };
-    bindChk('#b-titles', 'titles');
-    bindChk('#b-plays', 'plays');
-    bindChk('#b-border', 'border');
-    const chk = $('#b-checker', view);
-    chk && chk.addEventListener('change', () => {
-      state.checker = chk.checked;
-      $('#b-stage', view).classList.toggle('checker', chk.checked);
-    });
-    $$('[data-copy]', view).forEach((b) => b.addEventListener('click', async () => {
-      if (await copyText(b.dataset.copy)) toast('Copied');
-      else toast('Copy failed — select and copy manually', true);
-    }));
-    $$('[data-preset]', view).forEach((b) => b.addEventListener('click', () => {
-      Object.assign(state, presetConfigs[Number(b.dataset.preset)]);
-      renderBuilder();
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }));
-  };
-
-  renderBuilder();
+  badgeBuilder(view, q, {
+    user, path: '', name: 'musicdiary', file: 'musicdiary', items: 'albums',
+    isPublic: VIEW_USER ? !!ME?.viewing?.public : !!ME?.public,
+    privateText: 'Embeddable badges and album collages are only served for public profiles so private diaries never leak data.',
+    publishLabel: 'Make my profile public', publish: { public: '1' },
+    reports: [uHref('/reports'), 'Listening reports'],
+    kinds: [
+      ['now-playing', 'Now playing'],
+      ['recent', 'Recent tracks'],
+      ['top', 'Top charts'],
+      ['stats', 'Stats card'],
+      ['pill', 'Micro pill'],
+      ['collage', 'Album collage'],
+    ],
+    types: { top: [['artists', 'Top artists'], ['albums', 'Top albums'], ['tracks', 'Top tracks']] },
+    modes: [['now', 'Now playing / Last played'], ['scrobbles', 'Scrobble count'], ['top-artist', 'Top artist'], ['top-album', 'Top album']],
+    // The server's choice without a period, and the one offered first.
+    defaultPeriod: (st) => st.kind === 'stats' || (st.kind === 'pill' && st.mode === 'scrobbles') ? 'all' : '7d',
+    period: (st) => st.kind === 'stats' ? 'all' : '7d',
+    titles: true, titlesLabel: 'Show titles & artists',
+    presets: [
+      ['Now playing card', 'Live track or last scrobble', { kind: 'now-playing' }],
+      ['Recent tracks', 'Last 5 scrobbles', { kind: 'recent' }],
+      ['Top artists (7d)', 'Weekly chart bars', { kind: 'top' }],
+      ['All-time stats', 'Profile summary card', { kind: 'stats' }],
+      ['Now playing pill', 'Compact README badge', { kind: 'pill' }],
+      ['5×1 signature strip', 'Forum banner collage (PNG)', { kind: 'collage', ext: 'png', grid: '5x1' }],
+    ],
+  });
 }
 
 async function pageLoved(view) {
@@ -1865,11 +1310,11 @@ async function pageImport(view) {
   const [settings, jobs] = await Promise.all([api('/api/settings'), api('/api/imports')]);
   const hasLfm = !!settings.lastfm_configured;
   view.innerHTML = html`
-    <div class="page-head"><div><h1 class="page-title">Import</h1><div class="page-sub">Listens already in the diary are skipped, so running an import twice is harmless.</div></div></div>
+    <div class="page-head"><div><h1 class="page-title">Import &amp; export</h1><div class="page-sub">Listens already in the diary are skipped, so running an import twice is harmless.</div></div></div>
     <div class="grid-3">
       <form class="card" id="f-lfm">
         <div class="src-head"><div class="src-logo lfm">fm</div><div><h3>Last.fm</h3><div class="faint small">Scrobbles and loved tracks</div></div></div>
-        ${hasLfm ? '' : html`<div class="notice" style="margin-bottom:14px">Needs a Last.fm API key${settings.is_admin ? html`, see <a href="/settings">Settings</a>` : ' configured by an admin'}.</div>`}
+        ${hasLfm ? '' : html`<div class="notice" style="margin-bottom:14px"><span>Needs a Last.fm API key${settings.is_admin ? html`, see <a href="/settings">Settings</a>` : ' configured by an admin'}.</span></div>`}
         <label class="field">Last.fm username<input type="text" name="user" required value="${store.get('md-lfm-user', '')}"></label>
         <div class="row wrap" style="margin:14px 0">
           <label class="check"><input type="checkbox" name="listens" checked> Scrobbles</label>
@@ -1891,13 +1336,13 @@ async function pageImport(view) {
       </form>
       <div class="card">
         <div class="src-head"><div class="src-logo file">file</div><div><h3>Export file</h3><div class="faint small">ZIP, JSON, JSONL, CSV, .scrobbler.log</div></div></div>
-        <label class="drop" id="drop"><input type="file" id="file" hidden>
-          <div><b>Drop a file here</b> or click to choose one</div>
-          <div class="hint" style="margin-top:6px">ListenBrainz export ZIP, Last.fm CSV (lastfm.ghan.nl / benjaminbenben), Rockbox scrobbler log</div>
-        </label>
+        ${dropZone('.zip,.json,.jsonl,.csv,.log', 'ListenBrainz export ZIP, Last.fm CSV (lastfm.ghan.nl / benjaminbenben), Rockbox scrobbler log')}
       </div>
     </div>
-    <section class="section card"><div class="section-head"><h2>Import jobs</h2></div><div id="jobs"></div></section>`.s;
+    <section class="section card"><div class="section-head"><h2>Import jobs</h2></div><div id="jobs"></div></section>
+    ${exportCard(`Download your entire listening history (${plural(ME.listens, 'listen')}). The ZIP includes your loved tracks. ZIP and JSON files use the ListenBrainz format and can be imported again.`, [
+      ['Music ZIP', '/api/export?format=zip'],
+      ['Listens CSV', '/api/export?format=csv'], ['Listens JSON', '/api/export?format=jsonl']], ['Listens', '/listens'])}`.s;
   const renderJobs = (list) => {
     $('#jobs', view).innerHTML = list.length ? html`<table class="jobs"><thead><tr><th>Source</th><th>Status</th><th>Imported</th><th>Duplicates</th><th>Loved</th><th>Started</th><th></th></tr></thead><tbody>
       ${list.map((j) => {
@@ -1933,20 +1378,59 @@ async function pageImport(view) {
   });
   submit($('#f-lfm', view), '/api/imports/lastfm', 'md-lfm-user');
   submit($('#f-lb', view), '/api/imports/listenbrainz', 'md-lb-user');
-  const drop = $('#drop', view), input = $('#file', view);
-  const upload = async (file) => {
-    if (!file) return;
-    const fd = new FormData(); fd.append('file', file);
-    drop.classList.add('over');
-    toast(`Uploading ${file.name}…`);
-    try { await api('/api/imports/file', { method: 'POST', body: fd }); toast('Import started'); if (!timer) poll(); }
-    catch (err) { toast(err.message, true); }
-    drop.classList.remove('over');
+  bindDrop(view, async (file) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    await api('/api/imports/file', { method: 'POST', body: fd });
+    toast('Import started');
+    if (!timer) poll();
+  });
+}
+
+async function pageMusicDevices(view) {
+  const { tokens } = await api('/api/tokens');
+  const origin = location.origin;
+  view.innerHTML = html`<div class="page-head"><div><h1 class="page-title">Devices</h1>
+      <div class="page-sub">Players and scrobblers that send listens to your diary</div></div></div>
+    <div class="card">
+      <h2>Connect a scrobbler</h2>
+      <p>Works with any client that can submit to a custom ListenBrainz server (Navidrome, Jellyfin, Pano Scrobbler, Web Scrobbler, multi-scrobbler, mpdscribble). Use this URL and one of the tokens below.</p>
+      <div class="row wrap"><code>${origin}/</code><button class="icon-btn" data-copy="${origin}/" title="Copy" aria-label="Copy server URL">${raw(icons.copy)}</button><span class="faint small">(some clients want <code>${origin}/1/</code> or <code>${origin}</code>)</span></div>
+      <form class="row wrap device-form"><input name="name" type="text" aria-label="Name of the client" placeholder="Name, e.g. navidrome" required maxlength="80" autocomplete="off"><button class="primary">Create token</button></form>
+    </div>
+    <section class="section"><div class="section-head"><h2>Devices</h2></div>
+      ${tokens.length ? tokens.map((t) => html`<div class="token-row"><div class="diary-title"><b>${t.name}</b><div><code>${t.token}</code></div>
+        <div class="muted small">${t.last_used ? 'Last used ' + ago(t.last_used) : 'Never used'} · Added ${fmtDate(t.created_at)}</div></div>
+        <button class="icon-btn" data-copy="${t.token}" title="Copy" aria-label="Copy token of ${t.name}">${raw(icons.copy)}</button>
+        <button class="danger small" data-revoke="${t.token}">Revoke</button></div>`) : empty('No devices connected')}</section>
+    <details class="section"><summary class="muted">API examples</summary>
+<pre class="code"># submit a listen (ListenBrainz format)
+curl -X POST ${origin}/1/submit-listens \\
+  -H "Authorization: Token YOUR_TOKEN" -H "Content-Type: application/json" \\
+  -d '{"listen_type":"single","payload":[{"listened_at":${nowSeconds()},
+       "track_metadata":{"artist_name":"Radiohead","track_name":"Reckoner","release_name":"In Rainbows"}}]}'
+
+# or the native API
+curl -X POST ${origin}/api/listens -H "Authorization: Token YOUR_TOKEN" \\
+  -d '{"artist":"Radiohead","track":"Reckoner","album":"In Rainbows"}'
+
+# stats
+curl "${origin}/api/stats/top/artists?period=month&limit=10" -H "Authorization: Token YOUR_TOKEN"</pre></details>`.s;
+  $('.device-form', view).onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await api('/api/tokens', { method: 'POST', body: { name: e.target.elements.name.value.trim() } });
+      toast('Token created');
+      render();
+    } catch (err) { toast(err.message, true); }
   };
-  input.addEventListener('change', () => upload(input.files[0]));
-  drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
-  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
-  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); upload(e.dataTransfer.files[0]); });
+  $$('[data-revoke]', view).forEach((b) => b.onclick = async () => {
+    if (!confirm('Revoke this token? Clients using it will stop scrobbling.')) return;
+    try {
+      await api(`/api/tokens/${b.dataset.revoke}`, { method: 'DELETE' });
+      render();
+    } catch (err) { toast(err.message, true); }
+  });
 }
 
 // ---------------------------------------------------------------- now playing
@@ -1961,42 +1445,10 @@ function renderMusicPlaying(NP, side, slot) {
 }
 
 // ---------------------------------------------------------------- search
-function setupMusicSearch() {
-  const input = $('#search'), box = $('#search-results');
-  let sel = -1, items = [];
-  const close = () => { box.hidden = true; sel = -1; };
-  const run = debounce(async () => {
-    if (!ME?.can_read || document.body.classList.contains('no-search')) { close(); return; }
-    const qv = input.value.trim();
-    if (!qv) { close(); return; }
-    let r;
-    try { r = await dapi('/api/search?limit=6&q=' + encodeURIComponent(qv)); } catch { return; }
-    if (input.value.trim() !== qv || activeModule !== musicModule) return;
-    const sec = (title, list, fn) => list.length ? `<h4>${title}</h4>` + list.map(fn).join('') : '';
-    box.innerHTML = (sec('Artists', r.artists, (a) => html`<a class="sr-item artist" href="${uHref(`/artist/${a.id}`)}"><img src="${img.artist(a.id)}" alt=""><div><div>${a.name}</div><div class="meta">${plural(a.plays, 'play')}</div></div></a>`.s)
-      + sec('Albums', r.albums, (a) => html`<a class="sr-item" href="${uHref(`/album/${a.id}`)}"><img src="${img.album(a.id)}" alt=""><div><div>${a.title}</div><div class="meta">${a.artist} · ${plural(a.plays, 'play')}</div></div></a>`.s)
-      + sec('Tracks', r.tracks, (t) => html`<a class="sr-item" href="${uHref(`/track/${t.id}`)}"><img src="${t.album_id ? img.album(t.album_id) : img.artist(t.artist_id)}" alt=""><div><div>${t.title}</div><div class="meta">${t.artist} · ${plural(t.plays, 'play')}</div></div></a>`.s))
-      || '<div class="empty">No matches</div>';
-    items = $$('.sr-item', box); sel = -1;
-    box.hidden = false;
-  }, 160);
-  input.addEventListener('input', run);
-  input.addEventListener('focus', () => input.value.trim() && run());
-  input.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { close(); input.blur(); return; }
-    if (box.hidden || !items.length) return;
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault();
-      sel = (sel + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-      items.forEach((it, i) => it.classList.toggle('sel', i === sel));
-    } else if (e.key === 'Enter') {
-      e.preventDefault();
-      (items[sel] || items[0]).click();
-    }
-  });
-  document.addEventListener('click', (e) => { if (!e.target.closest('.search')) close(); });
-  box.addEventListener('click', (e) => { if (e.target.closest('a')) { close(); input.value = ''; } });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === '/' && ME?.can_read && !document.body.classList.contains('no-search') && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) { e.preventDefault(); input.focus(); }
-  });
+async function findMusic(term) {
+  const r = await dapi('/api/search?limit=6&q=' + encodeURIComponent(term));
+  const section = (title, list, row) => list.length ? html`<h4>${title}</h4>${list.map(row)}` : '';
+  return html`${section('Artists', r.artists, (a) => html`<a class="sr-item artist" href="${uHref(`/artist/${a.id}`)}"><img src="${img.artist(a.id)}" alt=""><div><div>${a.name}</div><div class="meta">${plural(a.plays, 'play')}</div></div></a>`)}
+    ${section('Albums', r.albums, (a) => html`<a class="sr-item" href="${uHref(`/album/${a.id}`)}"><img src="${img.album(a.id)}" alt=""><div><div>${a.title}</div><div class="meta">${a.artist} · ${plural(a.plays, 'play')}</div></div></a>`)}
+    ${section('Tracks', r.tracks, (t) => html`<a class="sr-item" href="${uHref(`/track/${t.id}`)}"><img src="${t.album_id ? img.album(t.album_id) : img.artist(t.artist_id)}" alt=""><div><div>${t.title}</div><div class="meta">${t.artist} · ${plural(t.plays, 'play')}</div></div></a>`)}`;
 }

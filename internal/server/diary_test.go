@@ -33,12 +33,12 @@ func TestModulesAndTimeline(t *testing.T) {
 	s, st := newTestServer(t)
 	diaryRequest(t, s, "GET", "/api/video/history", "", "", 404)
 	for _, spec := range []string{"", "music,music", "books"} {
-		if _, err := New(st, s.enr, s.imp, s.rel, s.static, "", "", spec); err == nil {
+		if _, err := New(st, s.enr, s.imp, s.rel, s.bak, s.static, "", "", spec); err == nil {
 			t.Fatalf("accepted %q", spec)
 		}
 	}
 	reopen := func(modules string) *Server {
-		server, err := New(st, s.enr, s.imp, s.rel, s.static, "", "", modules)
+		server, err := New(st, s.enr, s.imp, s.rel, s.bak, s.static, "", "", modules)
 		if err != nil {
 			t.Fatal(err)
 		}

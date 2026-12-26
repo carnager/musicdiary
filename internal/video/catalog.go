@@ -368,7 +368,11 @@ func (v *Module) titleInfo(w http.ResponseWriter, r *http.Request, uid int64) {
 				continue
 			}
 			e := ep.media.Episode
-			episodes = append(episodes, map[string]any{"ref": ref.ref(), "season": e.Season, "number": e.Number, "name": e.Title, "media": ep.media, "plays": len(ep.history), "current": t == ep})
+			watches := []watchTime{}
+			for _, h := range ep.history {
+				watches = append(watches, watchTime{h.id, h.at})
+			}
+			episodes = append(episodes, map[string]any{"ref": ref.ref(), "season": e.Season, "number": e.Number, "name": e.Title, "media": ep.media, "plays": len(ep.history), "watches": watches, "current": t == ep})
 		}
 		result["episodes"] = episodes
 	}
@@ -377,8 +381,15 @@ func (v *Module) titleInfo(w http.ResponseWriter, r *http.Request, uid int64) {
 
 // Completing a resumable item removes its old positions, including any
 // recorded using a different provider ID for the same title.
+// The body may set watched_at. Without it the title is watched now.
 func (v *Module) finish(w http.ResponseWriter, r *http.Request, uid int64) {
 	var id int64
+	var body struct {
+		At time.Time `json:"watched_at"`
+	}
+	if r.ContentLength != 0 && !decode(w, r, &body) {
+		return
+	}
 	err := v.st.Write(r.Context(), func(tx *sql.Tx) error {
 		c, err := v.catalog(r.Context(), uid, tx)
 		if err != nil {
@@ -392,7 +403,7 @@ func (v *Module) finish(w http.ResponseWriter, r *http.Request, uid int64) {
 		if t.kind == "show" {
 			return invalid
 		}
-		if err := c.complete(tx, uid, t, t.media); err != nil {
+		if err := c.complete(tx, uid, t, t.media, body.At); err != nil {
 			return err
 		}
 		if r.URL.Query().Get("link") == "1" {
@@ -411,6 +422,11 @@ func (v *Module) finish(w http.ResponseWriter, r *http.Request, uid int64) {
 	w.WriteHeader(204)
 }
 
+type watchTime struct {
+	ID int64 `json:"id"`
+	At int64 `json:"at"`
+}
+
 func (t *title) watchedAt(at int64, except *record) bool {
 	for _, h := range t.history {
 		if h != except && h.at == at {
@@ -420,10 +436,17 @@ func (t *title) watchedAt(at int64, except *record) bool {
 	return false
 }
 
-func (c *catalog) complete(tx *sql.Tx, uid int64, t *title, m Media) error {
-	at := time.Now().Unix()
-	if t != nil && len(t.history) > 0 && t.history[0].at >= at {
-		return duplicate
+// A zero time means now. As with other manual entries, a backdated watch
+// leaves newer resume points and watchlist entries alone.
+func (c *catalog) complete(tx *sql.Tx, uid int64, t *title, m Media, when time.Time) error {
+	at := when.Unix()
+	if when.IsZero() {
+		at = time.Now().Unix()
+		if t != nil && len(t.history) > 0 && t.history[0].at >= at {
+			return duplicate
+		}
+	} else if t != nil && t.watchedAt(at, nil) {
+		return occupied
 	}
 	counts := map[string]int64{}
 	if err := addWatch(tx, uid, Watch{Media: m, WatchedAt: time.Unix(at, 0)}, counts); err != nil {
@@ -434,6 +457,9 @@ func (c *catalog) complete(tx *sql.Tx, uid int64, t *title, m Media) error {
 	}
 	if err := c.dequeue(tx, uid, t, at); err != nil {
 		return err
+	}
+	if t != nil && t.progress != nil && t.progress.at > at {
+		return nil
 	}
 	return c.clearProgress(tx, uid, t)
 }
@@ -450,38 +476,4 @@ func (c *catalog) clearProgress(tx *sql.Tx, uid int64, t *title) error {
 		}
 	}
 	return nil
-}
-
-func (v *Module) editWatch(w http.ResponseWriter, r *http.Request, uid int64) {
-	var body struct {
-		At time.Time `json:"watched_at"`
-	}
-	if !decode(w, r, &body) {
-		return
-	}
-	at := body.At.Unix()
-	if at < 1 || at > time.Now().Unix()+300 {
-		problem(w, invalid)
-		return
-	}
-	err := v.st.Write(r.Context(), func(tx *sql.Tx) error {
-		c, err := v.catalog(r.Context(), uid, tx)
-		if err != nil {
-			return err
-		}
-		row := c.byRef["history/"+r.PathValue("id")]
-		if row == nil {
-			return sql.ErrNoRows
-		}
-		if row.title.watchedAt(at, row) {
-			return duplicate
-		}
-		_, err = tx.Exec("UPDATE video_history SET watched_at=? WHERE user_id=? AND id=?", at, uid, row.id)
-		return err
-	})
-	if err != nil {
-		problem(w, err)
-		return
-	}
-	w.WriteHeader(204)
 }

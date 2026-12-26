@@ -15,7 +15,7 @@ import (
 // ListenBrainz compatible API, so any scrobbler that supports a custom
 // ListenBrainz URL (Navidrome, Jellyfin, Web Scrobbler, Pano Scrobbler,
 // multi-scrobbler, …) can submit to musicdiary. Point it at
-// http(s)://<host>/ (API root) and use a token from Settings.
+// http(s)://<host>/ (API root) and use a token from Devices.
 func (s *Server) lbRoutes() {
 	m := s.mux
 	m.HandleFunc("OPTIONS /1/", s.lbCORS(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
@@ -190,6 +190,7 @@ func (s *Server) lbDeleteListen(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
+	s.rel.Wake()
 	writeJSON(w, 200, map[string]any{"status": "ok"})
 }
 

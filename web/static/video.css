@@ -1,6 +1,5 @@
 /* Trakt library and TMDB details */
-.watch-hint { margin: 0 0 16px; }
-.import-result { margin: 16px 0; }
+.import-result .notice { margin: 16px 0 0; }
 .video-art { display: grid; flex: none; place-items: center; }
 .video-art:has(button) { width: 42px; }
 .title-details, .video-poster { display: block; color: inherit; background: none; border: 0; padding: 0; text-align: left; cursor: pointer; overflow-wrap: anywhere; max-width: 100%; }
@@ -26,8 +25,6 @@
 .title-controls label { font-size: 13px; color: var(--text-2); }
 .title-controls select { padding: 5px 8px; }
 .title-controls button[aria-pressed=true] { color: var(--new); background: var(--new-soft); }
-.watch-entry { justify-content: flex-start; margin: 8px 0; }
-.watch-entry input { max-width: 100%; min-width: 0; font-size: 13px; }
 .guide-row, .series-rank {
   display: grid; width: 100%; grid-template-columns: auto minmax(0,1fr) auto; align-items: center;
   gap: 12px; padding: 10px 6px; border: 0; border-radius: 5px; background: none;
@@ -41,7 +38,6 @@
   .video-filter { gap: 6px; }
   .video-filter input { flex-basis: 100%; }
   .video-filter select { padding: 8px 5px; font-size: 13px; }
-  .watch-entry input { flex: 1 1 100%; }
 }
 
 /* Movies & TV home and library */
@@ -58,9 +54,6 @@ body[data-module=video] {
 body[data-module=video] .primary { background: #11796b; color: #fff; border-color: transparent; }
 body[data-module=video] .primary:hover { background: #10695f; }
 .video-home-head { display: flex; justify-content: space-between; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 20px; }
-.home-log:not([open]), .home-log summary { display: none; }
-.home-log { margin-bottom: 18px; }
-.home-log form { margin-top: 0; }
 .video-feature {
   --hue: 177;
   position: relative; isolation: isolate; overflow: hidden; display: flex; align-items: center;
@@ -183,9 +176,14 @@ body[data-module=video] .primary:hover { background: #10695f; }
 }
 .season-tabs a[aria-current] { color: var(--accent); }
 .season-tabs a[aria-current] > :first-child { outline: 2px solid var(--accent); outline-offset: 1px; }
+.show-actions { margin-bottom: 16px; }
+.show-actions:empty { display: none; }
+.seen-on { gap: 4px; }
+.seen small { display: block; color: var(--text-3); font-size: 12px; text-align: right; }
+.selecting .guide-row:has(.pick) { grid-template-columns: auto auto minmax(0,1fr) auto; }
 .season-heading { margin: 18px 0 10px; }
 .series-guide .guide-row { cursor: auto; font-size: 14px; padding: 13px 10px; border-bottom: 1px solid var(--line); }
-.series-guide .guide-row > span:first-child { font: 12px var(--mono); }
+.series-guide .guide-row > span:first-of-type { font: 12px var(--mono); }
 .series-guide .guide-row.selected { background: var(--accent-soft); scroll-margin-top: 78px; }
 .video-tile:hover { color: inherit; }
 .video-tile .tile-status { color: var(--accent); }
@@ -246,7 +244,7 @@ body[data-module=video] .primary:hover { background: #10695f; }
 .show-copy progress::-webkit-progress-value { background: var(--accent); }
 .show-copy progress::-moz-progress-bar { background: var(--accent); }
 .caught-up { color: var(--new); margin-left: 6px; }
-.progress-list button { display: block; margin: 18px auto; }
+.progress-list > button { display: block; margin: 18px auto; }
 @media (max-width: 640px) {
   .show-progress { grid-template-columns: 72px minmax(0,1fr); align-items: start; gap: 10px 14px; }
   .show-progress .cover { grid-row: span 2; }
@@ -276,3 +274,11 @@ body[data-module=video] .primary:hover { background: #10695f; }
 .side-np.watching img { width: 38px; height: 57px; }
 .side-np.watching .muted { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .side-np.watching .progress { height: 3px; }
+
+/* Reports */
+.runtime-note:not(:empty) { margin: 10px 0 20px; }
+.video-report .hl-card .cover, .video-report .mcard .cover { flex: 0 0 44px; margin: 0; border-radius: 5px; }
+.video-report .mcard .cover { flex-basis: 34px; }
+.video-report :is(.hl-card, .mcard) :is(.cover-name, .cover-rating) { display: none; }
+.rank-total { display: grid; justify-items: end; }
+.milestone { min-width: 64px; color: var(--accent); }

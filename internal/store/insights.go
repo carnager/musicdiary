@@ -660,7 +660,8 @@ func (s *Store) Milestones(ctx context.Context, userID int64) (*Milestones, erro
 	nums := make([]int64, 0, len(targets))
 	for i := len(targets) - 1; i >= 0; i-- {
 		n := targets[i]
-		row := s.db.QueryRowContext(ctx, `SELECT `+listenCols+listenJoins+` WHERE l.user_id=? ORDER BY l.listened_at ASC, l.id ASC LIMIT 1 OFFSET ?`, userID, n-1)
+		// Find the row first. Skipping n joined rows is several times slower.
+		row := s.db.QueryRowContext(ctx, `SELECT `+listenCols+listenJoins+` WHERE l.id=(SELECT id FROM listens WHERE user_id=? ORDER BY listened_at, id LIMIT 1 OFFSET ?)`, userID, n-1)
 		l, err := scanListen(row)
 		if err != nil {
 			continue

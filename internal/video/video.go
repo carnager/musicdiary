@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -211,17 +212,35 @@ func (v *Module) Feed(ctx context.Context, q diary.Query) ([]diary.Event, map[st
 	totals := map[string]int64{"movie": 0, "episode": 0}
 	events := []diary.Event{}
 	search := store.Key(q.Search)
-	for _, r := range c.rows {
+	rows := c.rows
+	if q.Ascending {
+		rows = slices.Clone(rows)
+		slices.Reverse(rows)
+	}
+	for _, r := range rows {
 		if r.source != "history" || r.at < q.From || r.at >= q.To || !r.matches(search, q.Kind) {
 			continue
 		}
 		totals[r.title.kind]++
-		if len(events) >= q.Limit || q.Before > 0 && (r.at > q.Before || r.at == q.Before && r.id >= q.BeforeID) {
+		if len(events) >= q.Limit || q.Before > 0 && !r.follows(q) {
 			continue
 		}
 		events = append(events, r.event())
 	}
 	return events, totals, nil
+}
+
+// follows reports whether r comes after the page cursor in feed order.
+func (r *record) follows(q diary.Query) bool {
+	if r.at != q.Before {
+		return q.Ascending == (r.at > q.Before)
+	}
+	// Without an ID the cursor belongs to another module and covers the
+	// whole second.
+	if q.BeforeID == 0 {
+		return false
+	}
+	return q.Ascending == (r.id > q.BeforeID) && r.id != q.BeforeID
 }
 
 func (v *Module) history(ctx context.Context, q diary.Query, kind string, offset int) ([]Watch, error) {
@@ -317,7 +336,7 @@ func (v *Module) scrobble(ctx context.Context, uid, deviceID int64, m Media, pro
 			return c.clearProgress(tx, uid, t)
 		}
 		if action == "scrobble" {
-			return c.complete(tx, uid, t, m)
+			return c.complete(tx, uid, t, m, time.Time{})
 		}
 		_, key, err := m.watchKey()
 		if err != nil {

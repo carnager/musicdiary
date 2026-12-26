@@ -35,8 +35,11 @@ func (v *Module) Routes(m *http.ServeMux, account diary.Account) {
 	m.HandleFunc("DELETE /api/video/library/{list}", account(v.editLibrary))
 	m.HandleFunc("GET /api/video/title/{source}/{id}", account(v.titleInfo))
 	m.HandleFunc("POST /api/video/finish/{source}/{id}", account(v.finish))
+	m.HandleFunc("PATCH /api/video/history", account(v.editWatches))
+	m.HandleFunc("DELETE /api/video/history", account(v.deleteWatches))
 	m.HandleFunc("PATCH /api/video/history/{id}", account(v.editWatch))
 	m.HandleFunc("GET /api/video/stats", account(v.stats))
+	m.HandleFunc("GET /api/video/report", account(v.report))
 	m.HandleFunc("GET /trakt/users/me/stats", v.libraryBearer(v.stats))
 	m.HandleFunc("GET /api/video/tmdb/{source}/{id}", account(v.metadata))
 	m.HandleFunc("GET /api/video/poster/{name}", account(v.poster))
@@ -83,7 +86,7 @@ func problem(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, invalid):
 		fail(w, 400, "Check the title, episode number and watch date")
-	case errors.Is(err, duplicate):
+	case errors.Is(err, duplicate), errors.Is(err, occupied):
 		fail(w, 409, err.Error())
 	case errors.Is(err, sql.ErrNoRows):
 		fail(w, 404, "Not found")
@@ -297,39 +300,4 @@ func (v *Module) syncHistory(w http.ResponseWriter, r *http.Request, uid int64) 
 		return
 	}
 	respond(w, 201, map[string]any{"added": counts})
-}
-
-// Export a single snapshot without buffering the full history in memory.
-func (v *Module) export(w http.ResponseWriter, r *http.Request, uid int64) {
-	rows, err := v.st.DB().QueryContext(r.Context(), "SELECT id,watched_at,kind,media FROM video_history WHERE user_id=? ORDER BY watched_at DESC,id DESC", uid)
-	if err != nil {
-		problem(w, err)
-		return
-	}
-	defer rows.Close()
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Disposition", `attachment; filename="watch-history.json"`)
-	io.WriteString(w, "[")
-	enc := json.NewEncoder(w)
-	first := true
-	for rows.Next() {
-		watch, err := scanWatch(rows)
-		if err != nil {
-			log.Printf("video export: %v", err)
-			return
-		}
-		if !first {
-			io.WriteString(w, ",")
-		}
-		if err := enc.Encode(watch); err != nil {
-			return
-		}
-		first = false
-	}
-	if err := rows.Err(); err != nil {
-		log.Printf("video export: %v", err)
-		return
-	}
-	io.WriteString(w, "]")
 }

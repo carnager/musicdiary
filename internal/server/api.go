@@ -1,6 +1,7 @@
 package server
 
 import (
+	"archive/zip"
 	"bufio"
 	"context"
 	"encoding/csv"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,7 +19,10 @@ import (
 	"strings"
 	"time"
 
+	"musicdiary/internal/backup"
+	"musicdiary/internal/enrich"
 	"musicdiary/internal/importer"
+	"musicdiary/internal/lb"
 	"musicdiary/internal/relay"
 	"musicdiary/internal/store"
 )
@@ -53,6 +58,9 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/users", s.sysAdmin(s.handleCreateUser))
 	m.HandleFunc("PUT /api/users/{id}", s.sysAdmin(s.handleUpdateUser))
 	m.HandleFunc("DELETE /api/users/{id}", s.sysAdmin(s.handleDeleteUser))
+	m.HandleFunc("GET /api/backups", s.sysAdmin(s.handleBackups))
+	m.HandleFunc("POST /api/backups", s.sysAdmin(s.handleBackup))
+	m.HandleFunc("GET /api/backups/{name}", s.sysAdmin(s.handleBackupFile))
 
 	m.HandleFunc("GET /api/diary", s.account(s.handleDiary))
 	m.HandleFunc("GET /api/", http.NotFound)
@@ -66,6 +74,9 @@ func (s *Server) musicRoutes() {
 	// listens
 	m.HandleFunc("GET /api/listens", s.read(s.handleListens))
 	m.HandleFunc("POST /api/listens", s.write(s.handleAddListens))
+	m.HandleFunc("PATCH /api/listens", s.write(s.handleEditListens))
+	m.HandleFunc("DELETE /api/listens", s.write(s.handleDeleteListens))
+	m.HandleFunc("PATCH /api/listens/{id}", s.write(s.handleEditListen))
 	m.HandleFunc("DELETE /api/listens/{id}", s.write(s.handleDeleteListen))
 	m.HandleFunc("GET /api/now-playing", s.read(s.handleNowPlaying))
 	m.HandleFunc("POST /api/now-playing", s.write(s.handleSetNowPlaying))
@@ -89,6 +100,7 @@ func (s *Server) musicRoutes() {
 	m.HandleFunc("GET /api/albums/{id}", s.read(s.handleAlbum))
 	m.HandleFunc("GET /api/tracks/{id}", s.read(s.handleTrack))
 	m.HandleFunc("POST /api/artists/{id}/refresh", s.write(s.handleRefresh("artist")))
+	m.HandleFunc("GET /api/albums/{id}/tracklist", s.write(s.handleTracklist))
 	m.HandleFunc("POST /api/albums/{id}/refresh", s.write(s.handleRefresh("album")))
 	m.HandleFunc("GET /api/search", s.read(s.handleSearch))
 
@@ -176,6 +188,66 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 
 // ---- listens ---------------------------------------------------------------
 
+// listenFilter reads the filters shared by the listens page and its export.
+// Dates come as a period (see ParseRange) or as open-ended from/to days.
+func (s *Server) listenFilter(r *http.Request) (store.ListenQuery, store.Range, error) {
+	u := targetFrom(r)
+	p := r.URL.Query()
+	q := store.ListenQuery{
+		UserID:   u.ID,
+		ArtistID: qInt(r, "artist_id", 0),
+		AlbumID:  qInt(r, "album_id", 0),
+		TrackID:  qInt(r, "track_id", 0),
+		Search:   p.Get("q"),
+	}
+	rg := store.Range{Period: "all", Label: "All time"}
+	switch p.Get("order") {
+	case "", "desc":
+	case "asc":
+		q.Ascending = true
+	default:
+		return q, rg, errors.New("order must be asc or desc")
+	}
+	from, to := strings.TrimSpace(p.Get("from")), strings.TrimSpace(p.Get("to"))
+	period := p.Get("period")
+	if period != "" && period != "all" && (period != "custom" || from != "" && to != "") {
+		rg, err := s.st.ParseRange(u.ID, period, p.Get("date"), from, to)
+		if err != nil {
+			return q, rg, err
+		}
+		q.Min, q.Max = rg.From, rg.To
+		return q, rg, nil
+	}
+	if period == "all" {
+		return q, rg, nil
+	}
+	loc := s.st.UserLocation(u.ID)
+	var labels []string
+	if from != "" {
+		t, err := time.ParseInLocation(time.DateOnly, from, loc)
+		if err != nil {
+			return q, rg, errors.New("bad from date (expected YYYY-MM-DD)")
+		}
+		q.Min = t.Unix()
+		labels = append(labels, "from "+t.Format("2 Jan 2006"))
+	}
+	if to != "" {
+		t, err := time.ParseInLocation(time.DateOnly, to, loc)
+		if err != nil {
+			return q, rg, errors.New("bad to date (expected YYYY-MM-DD)")
+		}
+		q.Max = t.AddDate(0, 0, 1).Unix()
+		labels = append(labels, "until "+t.Format("2 Jan 2006"))
+	}
+	if len(labels) > 0 {
+		rg = store.Range{Period: "custom", From: q.Min, To: q.Max, Label: strings.Join(labels, " ")}
+		if from == to {
+			rg.Label = strings.TrimPrefix(labels[0], "from ")
+		}
+	}
+	return q, rg, nil
+}
+
 func (s *Server) handleListens(w http.ResponseWriter, r *http.Request) {
 	u := targetFrom(r)
 	limit := int(qInt(r, "limit", 50))
@@ -186,59 +258,28 @@ func (s *Server) handleListens(w http.ResponseWriter, r *http.Request) {
 	beforeID := qInt(r, "before_id", 0)
 	after := qInt(r, "after", 0)
 	afterID := qInt(r, "after_id", 0)
-	q := store.ListenQuery{
-		UserID:   u.ID,
-		ArtistID: qInt(r, "artist_id", 0),
-		AlbumID:  qInt(r, "album_id", 0),
-		TrackID:  qInt(r, "track_id", 0),
-		Limit:    limit + 1,
-	}
-	switch r.URL.Query().Get("order") {
-	case "", "desc":
-	case "asc":
-		q.Ascending = true
-	default:
-		apiError(w, 400, "order must be asc or desc")
+	q, rg, err := s.listenFilter(r)
+	if err != nil {
+		apiError(w, 400, err.Error())
 		return
 	}
+	q.Limit = limit + 1
 	if after > 0 {
 		if afterID > 0 {
 			q.CursorAfter, q.CursorAfterID = after, afterID
 		} else {
-			q.Min = after
+			q.Min = max(q.Min, after)
 		}
 	}
 	if before > 0 {
 		if beforeID > 0 {
 			q.CursorBefore, q.CursorBeforeID = before, beforeID
-		} else {
+		} else if q.Max == 0 || before < q.Max {
 			q.Max = before
 		}
 	}
-	loc := s.st.UserLocation(u.ID)
-	if from := strings.TrimSpace(r.URL.Query().Get("from")); from != "" {
-		t, err := time.ParseInLocation("2006-01-02", from, loc)
-		if err != nil {
-			apiError(w, 400, "bad from date (expected YYYY-MM-DD)")
-			return
-		}
-		if ts := t.Unix(); ts > q.Min {
-			q.Min = ts
-		}
-	}
-	if to := strings.TrimSpace(r.URL.Query().Get("to")); to != "" {
-		t, err := time.ParseInLocation("2006-01-02", to, loc)
-		if err != nil {
-			apiError(w, 400, "bad to date (expected YYYY-MM-DD)")
-			return
-		}
-		end := t.AddDate(0, 0, 1).Unix()
-		if q.Max == 0 || end < q.Max {
-			q.Max = end
-		}
-	}
 
-	out := map[string]any{}
+	out := map[string]any{"range": rg}
 	if q.ArtistID > 0 {
 		a, err := s.st.Artist(r.Context(), u.ID, q.ArtistID)
 		if err != nil {
@@ -343,7 +384,67 @@ func (s *Server) handleDeleteListen(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 404, "not found")
 		return
 	}
+	s.rel.Wake()
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// maxEdits bounds one bulk change, which holds the write lock.
+const maxEdits = 5000
+
+func (s *Server) editListens(w http.ResponseWriter, r *http.Request, edits []store.ListenEdit) {
+	if len(edits) == 0 || len(edits) > maxEdits {
+		apiError(w, 400, fmt.Sprintf("expected 1 to %d listens", maxEdits))
+		return
+	}
+	switch n, err := s.st.EditListens(r.Context(), actorFrom(r).ID, edits); {
+	case err == nil:
+		s.rel.Wake()
+		s.enr.Wake()
+		writeJSON(w, 200, map[string]any{"updated": n})
+	case errors.Is(err, store.ErrBadListenTime), errors.Is(err, store.ErrBadListenName):
+		apiError(w, 400, err.Error())
+	case errors.Is(err, store.ErrListenConflict):
+		apiError(w, 409, err.Error())
+	default:
+		serverError(w, err)
+	}
+}
+
+func (s *Server) handleEditListen(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	var edit store.ListenEdit
+	if !ok || decodeBody(r, &edit) != nil {
+		apiError(w, 400, "expected listened_at, artist, track or album")
+		return
+	}
+	edit.ID = id
+	s.editListens(w, r, []store.ListenEdit{edit})
+}
+
+func (s *Server) handleEditListens(w http.ResponseWriter, r *http.Request) {
+	var edits []store.ListenEdit
+	if decodeBody(r, &edits) != nil {
+		apiError(w, 400, "expected a list of listens with id and changes")
+		return
+	}
+	s.editListens(w, r, edits)
+}
+
+func (s *Server) handleDeleteListens(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IDs []int64 `json:"ids"`
+	}
+	if decodeBody(r, &body) != nil || len(body.IDs) == 0 || len(body.IDs) > maxEdits {
+		apiError(w, 400, fmt.Sprintf("expected 1 to %d ids", maxEdits))
+		return
+	}
+	n, err := s.st.DeleteListens(r.Context(), actorFrom(r).ID, body.IDs)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	s.rel.Wake()
+	writeJSON(w, 200, map[string]any{"deleted": n})
 }
 
 func (s *Server) handleNowPlaying(w http.ResponseWriter, r *http.Request) {
@@ -569,41 +670,16 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	if format == "" {
 		format = "jsonl"
 	}
-	if format != "jsonl" && format != "csv" {
-		apiError(w, 400, "format must be jsonl or csv")
+	if format != "jsonl" && format != "csv" && format != "zip" {
+		apiError(w, 400, "format must be jsonl, csv or zip")
 		return
 	}
-	q := store.ListenQuery{
-		UserID:   u.ID,
-		ArtistID: qInt(r, "artist_id", 0),
-		AlbumID:  qInt(r, "album_id", 0),
-		TrackID:  qInt(r, "track_id", 0),
-	}
-	switch r.URL.Query().Get("order") {
-	case "", "desc":
-	case "asc":
-		q.Ascending = true
-	default:
-		apiError(w, 400, "order must be asc or desc")
+	q, _, err := s.listenFilter(r)
+	if err != nil {
+		apiError(w, 400, err.Error())
 		return
 	}
 	loc := s.st.UserLocation(u.ID)
-	if from := strings.TrimSpace(r.URL.Query().Get("from")); from != "" {
-		t, err := time.ParseInLocation("2006-01-02", from, loc)
-		if err != nil {
-			apiError(w, 400, "bad from date (expected YYYY-MM-DD)")
-			return
-		}
-		q.Min = t.Unix()
-	}
-	if to := strings.TrimSpace(r.URL.Query().Get("to")); to != "" {
-		t, err := time.ParseInLocation("2006-01-02", to, loc)
-		if err != nil {
-			apiError(w, 400, "bad to date (expected YYYY-MM-DD)")
-			return
-		}
-		q.Max = t.AddDate(0, 0, 1).Unix()
-	}
 
 	name := "musicdiary-listens"
 	if format == "csv" {
@@ -639,12 +715,60 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if format == "zip" {
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Disposition", `attachment; filename="musicdiary-music.zip"`)
+		s.exportZip(r.Context(), w, q)
+		return
+	}
 	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`.jsonl"`)
 	bw := bufio.NewWriter(w)
-	enc := json.NewEncoder(bw)
+	_ = s.exportJSONL(r.Context(), bw, q)
+	bw.Flush()
+}
+
+// exportZip writes listens and loved tracks in the layout of a ListenBrainz
+// export, which the importer reads.
+func (s *Server) exportZip(ctx context.Context, w io.Writer, q store.ListenQuery) {
+	zw := zip.NewWriter(w)
+	f, err := zw.Create("listens.jsonl")
+	if err == nil {
+		err = s.exportJSONL(ctx, f, q)
+	}
+	if err == nil {
+		f, err = zw.Create("feedback.jsonl")
+	}
+	if err == nil {
+		var loved []store.Track
+		if loved, _, err = s.st.Loved(ctx, q.UserID, -1, 0); err == nil {
+			enc := json.NewEncoder(f)
+			for _, t := range loved {
+				fb := lb.Feedback{Score: 1, RecordingMSID: t.MSID, TrackMetadata: &lb.TrackMetadata{ArtistName: t.Artist, TrackName: t.Title, ReleaseName: t.Album}}
+				if t.LovedAt != nil {
+					fb.Created = lb.Timestamp(*t.LovedAt)
+				}
+				if t.MBID != nil {
+					fb.RecordingMBID = *t.MBID
+				}
+				if err = enc.Encode(fb); err != nil {
+					break
+				}
+			}
+		}
+	}
+	if err != nil {
+		// Without its directory the archive cannot pass for a complete one.
+		log.Printf("export: %v", err)
+		return
+	}
+	zw.Close()
+}
+
+func (s *Server) exportJSONL(ctx context.Context, w io.Writer, q store.ListenQuery) error {
+	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
-	_ = s.st.ExportListens(r.Context(), q, func(l store.Listen) error {
+	return s.st.ExportListens(ctx, q, func(l store.Listen) error {
 		meta := map[string]any{
 			"artist_name": l.Artist,
 			"track_name":  l.Track,
@@ -676,7 +800,6 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 			"track_metadata": meta,
 		})
 	})
-	bw.Flush()
 }
 
 // ---- artists, albums, tracks ----------------------------------------------
@@ -843,6 +966,43 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 		}
 		return out, nil
 	})
+}
+
+// handleTracklist returns the album in playing order, for logging it at once.
+// Without a match on MusicBrainz it has the tracks of the diary.
+func (s *Server) handleTracklist(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		apiError(w, 400, "bad id")
+		return
+	}
+	uid := actorFrom(r).ID
+	a, err := s.st.Album(r.Context(), uid, id)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	known, err := s.st.AlbumTracks(r.Context(), uid, id)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	tracks, err := s.enr.Tracklist(r.Context(), a, known)
+	source := "musicbrainz"
+	if err != nil {
+		log.Printf("track list of album %d: %v", id, err)
+	}
+	if len(tracks) == 0 {
+		source = "diary"
+		for _, t := range known {
+			x := enrich.AlbumTrack{Title: t.Title, Artist: t.Artist}
+			if t.DurationMs != nil {
+				x.DurationMs = *t.DurationMs
+			}
+			tracks = append(tracks, x)
+		}
+	}
+	writeJSON(w, 200, map[string]any{"source": source, "tracks": tracks})
 }
 
 func (s *Server) handleTrack(w http.ResponseWriter, r *http.Request) {
@@ -1060,7 +1220,7 @@ func (s *Server) handleCancelImport(w http.ResponseWriter, r *http.Request) {
 
 // ---- settings --------------------------------------------------------------
 
-var serverSettingKeys = []string{"lastfm_key", "fanart_key", "wiki_lang", "enrich_disabled", "tmdb_token"}
+var serverSettingKeys = []string{"lastfm_key", "fanart_key", "wiki_lang", "enrich_disabled", "tmdb_token", backup.KeyDays, backup.KeyKeep}
 
 func boolFlag(b bool) string {
 	if b {
@@ -1092,6 +1252,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		relay.KeyEnabled:     boolFlag(u.RelayEnabled),
 		relay.KeyURL:         u.RelayURL,
 		relay.KeyToken:       u.RelayToken,
+		relay.KeyEdits:       boolFlag(u.RelayEdits),
 	}
 	if s.video != nil {
 		out["video_public"] = boolFlag(s.video.Public(u.ID))
@@ -1202,6 +1363,15 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if u.IsAdmin {
+		for k, most := range map[string]int{backup.KeyDays: backup.MaxDays, backup.KeyKeep: backup.MaxKeep} {
+			if v := body[k]; v != nil {
+				n, err := strconv.Atoi(strings.TrimSpace(*v))
+				if err != nil || n < 0 || n > most || n == 0 && k == backup.KeyKeep {
+					apiError(w, 400, "Choose how often to back up and how many backups to keep")
+					return
+				}
+			}
+		}
 		if v, ok := body["wiki_lang"]; ok && v != nil {
 			val := strings.ToLower(strings.TrimSpace(*v))
 			if val != "" && !wikiLangRe.MatchString(val) {
@@ -1273,6 +1443,13 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if relEn != nil || relURL != nil || relTok != nil {
 		if err := s.st.SetUserRelay(u.ID, relEn, relURL, relTok); err != nil {
+			serverError(w, err)
+			return
+		}
+	}
+
+	if v := body[relay.KeyEdits]; v != nil {
+		if err := s.st.SetUserRelayEdits(u.ID, strings.TrimSpace(*v) == "1"); err != nil {
 			serverError(w, err)
 			return
 		}
@@ -1456,7 +1633,15 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"users": users})
+	type account struct {
+		store.User
+		VideoPublic bool `json:"video_public"`
+	}
+	out := make([]account, len(users))
+	for i, u := range users {
+		out[i] = account{u, s.video != nil && s.video.Public(u.ID)}
+	}
+	writeJSON(w, 200, map[string]any{"users": out})
 }
 
 func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {

@@ -24,6 +24,7 @@ type User struct {
 	RelayEnabled bool   `json:"-"`
 	RelayURL     string `json:"-"`
 	RelayToken   string `json:"-"`
+	RelayEdits   bool   `json:"-"`
 	LatestImport int64  `json:"-"`
 	CreatedAt    int64  `json:"created_at"`
 	Listens      int64  `json:"listens,omitempty"`
@@ -31,12 +32,12 @@ type User struct {
 
 func (u *User) PasswordSet() bool { return u != nil && u.PasswordHash != "" }
 
-const userCols = `id, username, password_hash, is_admin, public, timezone, relay_enabled, relay_url, relay_token, latest_import, created_at`
+const userCols = `id, username, password_hash, is_admin, public, timezone, relay_enabled, relay_url, relay_token, relay_edits, latest_import, created_at`
 
 func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	var u User
-	var isAdmin, isPublic, relayEnabled int
-	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &isAdmin, &isPublic, &u.Timezone, &relayEnabled, &u.RelayURL, &u.RelayToken, &u.LatestImport, &u.CreatedAt)
+	var isAdmin, isPublic, relayEnabled, relayEdits int
+	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &isAdmin, &isPublic, &u.Timezone, &relayEnabled, &u.RelayURL, &u.RelayToken, &relayEdits, &u.LatestImport, &u.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -46,6 +47,7 @@ func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	u.IsAdmin = isAdmin != 0
 	u.Public = isPublic != 0
 	u.RelayEnabled = relayEnabled != 0
+	u.RelayEdits = relayEdits != 0
 	return &u, nil
 }
 
@@ -109,13 +111,14 @@ func (s *Store) Users() ([]User, error) {
 	out := []User{}
 	for rows.Next() {
 		var u User
-		var isAdmin, isPublic, relayEnabled int
-		if err := rows.Scan(&u.ID, &u.Username, &u.PasswordHash, &isAdmin, &isPublic, &u.Timezone, &relayEnabled, &u.RelayURL, &u.RelayToken, &u.LatestImport, &u.CreatedAt, &u.Listens); err != nil {
+		var isAdmin, isPublic, relayEnabled, relayEdits int
+		if err := rows.Scan(&u.ID, &u.Username, &u.PasswordHash, &isAdmin, &isPublic, &u.Timezone, &relayEnabled, &u.RelayURL, &u.RelayToken, &relayEdits, &u.LatestImport, &u.CreatedAt, &u.Listens); err != nil {
 			return nil, err
 		}
 		u.IsAdmin = isAdmin != 0
 		u.Public = isPublic != 0
 		u.RelayEnabled = relayEnabled != 0
+		u.RelayEdits = relayEdits != 0
 		out = append(out, u)
 	}
 	return out, rows.Err()
@@ -247,6 +250,18 @@ func (s *Store) SetUserRelay(userID int64, enabled *bool, relayURL, relayToken *
 			}
 		}
 		return nil
+	})
+}
+
+// SetUserRelayEdits chooses whether edited and deleted listens are also changed
+// on the relay target. Switching it off drops the changes that have not begun.
+func (s *Store) SetUserRelayEdits(userID int64, on bool) error {
+	return s.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE users SET relay_edits=? WHERE id=?`, on, userID)
+		if err == nil && !on {
+			_, err = tx.Exec(`DELETE FROM relay_queue WHERE user_id=? AND kind='edit' AND json_extract(payload,'$.msid') IS NULL`, userID)
+		}
+		return err
 	})
 }
 

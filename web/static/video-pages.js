@@ -16,18 +16,26 @@ const epLabel = (s, n) => 'S' + String(s).padStart(2, '0') + 'E' + String(n).pad
 // Provider release dates are calendar days, not instants in UTC.
 const releaseDay = day => day && dateFmt.format(new Date(day + 'T12:00:00'));
 
+function watchButton(label, attribute, small) {
+  const size = small ? 'ghost small' : 'btn';
+  return html`<span class="split"><button class="${size}" ${raw(attribute)}>${label}</button><button class="${size}" ${raw(attribute)} data-dated title="Choose the date…" aria-label="${label} on another date">${raw(icons.calendar)}</button></span>`;
+}
+
 function watchEntries(data) {
   if (!data.watches.length) return '';
-  return html`<section class="section card">
-    <h2>${plural(data.watches.length, 'watch', 'watches')}</h2>
-    <p class="muted small">Dates and times use your device’s time zone.</p>
-    ${data.watches.map(w => html`<form class="row wrap watch-entry" data-watch="${w.id}">
-      <input type="datetime-local" aria-label="Watch date" name="at" step="1" value="${localWatchTime(w.at)}" required>
-      <button class="ghost small">Save date</button>
-      <button type="button" class="icon-btn" data-remove-watch aria-label="Delete watch">${raw(icons.trash)}</button>
-    </form>`)}
+  return html`<section class="section" data-watches="${data.watches.map(w => w.id).join()}">
+    <div class="section-head"><h2>${plural(data.watches.length, 'watch', 'watches')}</h2>${data.watches.length > 1 ? selectButton() : ''}</div>
+    <div class="title-watches">${data.watches.map(w => html`<div class="diary-row" data-entry="video:${w.id}" data-at="${w.at}">
+      ${entryPick('watch on ' + fmtStamp(w.at))}
+      <div class="diary-title"><b>${fmtDay(w.at)}</b>${nowSeconds() - w.at < 7 * 86400 ? html`<div class="muted small">${ago(w.at)}</div>` : ''}</div>
+      <time>${fmtClock(w.at)}</time>
+      <div class="acts">${entryTools('watch on ' + fmtStamp(w.at))}</div>
+    </div>`)}</div>
   </section>`;
 }
+
+// The guide shown last. Edits reload the page without fetching it again.
+let shownGuide = null;
 
 async function pageVideoTitle(view, q, ref) {
   const data = await api('/api/video/title/' + ref);
@@ -48,7 +56,7 @@ async function pageVideoTitle(view, q, ref) {
         <h1 class="page-title">${name}</h1>
         <div class="episode-name">${series ? '' : data.entry.detail}</div>
         <div class="detail-meta"></div>
-        ${series ? '' : html`<div class="row wrap"><button class="btn" data-finish>${data.watches.length ? 'Log rewatch' : 'Mark watched'}</button>${data.progress != null ? html`<span>${Math.round(data.progress)}% complete</span>` : ''}</div>`}
+        ${series ? '' : html`<div class="row wrap">${watchButton(data.watches.length ? 'Log rewatch' : 'Mark watched', 'data-finish')}${data.progress != null ? html`<span>${Math.round(data.progress)}% complete</span>` : ''}</div>`}
       </div>
     </section>
     ${listButtons(item, series, data.tracking)}
@@ -56,7 +64,8 @@ async function pageVideoTitle(view, q, ref) {
     ${series ? html`<div class="series-guide"></div>` : watchEntries(data)}
     ${ME.tmdb_configured ? videoCredits() : ''}`.s;
 
-  const save = async (path, method, body, destination) => {
+  // send() reports a failure to its caller, such as a dialog that stays open.
+  const send = async (path, method, body, destination) => {
     if (view.hasAttribute('aria-busy')) return;
     view.setAttribute('aria-busy', 'true');
     try {
@@ -68,41 +77,43 @@ async function pageVideoTitle(view, q, ref) {
         destination = titleURL('history/' + result.history_id, true, q.get('season'), q.get('episode'));
       }
       if (destination) navigate(destination, true);
-      else await render();
-    } catch (err) { toast(err.message, true); }
-    finally { view.removeAttribute('aria-busy'); }
+      else await refresh();
+    } finally { view.removeAttribute('aria-busy'); }
   };
+  const save = (...request) => send(...request).catch(err => toast(err.message, true));
   function editList(list, remove, rating) {
     const removingSource = remove && data.list === list && (!series || data.entry.kind === 'show');
     save('library/' + list, remove ? 'DELETE' : 'PUT', { ...item.media, rating }, removingSource ? '/video/' + list : null);
   }
   for (const b of $$('[data-list]', view)) b.onclick = () => editList(b.dataset.list, item[b.dataset.list]);
   $('.title-rating', view).onchange = e => editList('ratings', e.target.value === '0', Number(e.target.value));
-  const finish = $('[data-finish]', view);
-  if (finish) finish.onclick = () => save('finish/' + ref + '?link=1', 'POST');
+  // The date dialog can open before TMDB has answered.
+  let foundRelease;
+  const released = new Promise(resolve => { foundRelease = resolve; });
+  for (const b of $$('[data-finish]', view)) b.onclick = () => {
+    const path = 'finish/' + ref + '?link=1';
+    if (!b.hasAttribute('data-dated')) return save(path, 'POST');
+    openDateDialog({
+      title: data.watches.length ? 'Log rewatch' : 'Mark watched', action: 'Add watch', items: [{}], lookup: () => released,
+      save: ([{ at }]) => send(path, 'POST', { watched_at: new Date(at * 1000).toISOString() }),
+    });
+  };
   if (series) $('[data-tracking]', view).onchange = e => {
     const state = e.target.value;
     save('tracking/' + ref, 'PUT', {state}, state === 'auto' && ref.startsWith('tracking/') ? '/video/progress' : null);
   };
-  for (const form of $$('.watch-entry', view)) {
-    const id = form.dataset.watch;
-    form.onsubmit = e => {
-      e.preventDefault();
-      save('history/' + id, 'PATCH', { watched_at: new Date(form.elements.at.value).toISOString() });
-    };
-    $('[data-remove-watch]', form).onclick = () => {
-      if (confirm('Delete this watch?')) save('history/' + id, 'DELETE', undefined, ref === 'history/' + id ? '/video/history' : null);
-    };
-  }
+  bindSelect(view, $('.title-watches', view));
   const guide = $('.series-guide', view);
   let selectSeason;
   function draw(remote, stale, loading = false) {
-    selectSeason = drawEpisodes(guide, ref, data, remote, save, stale, loading);
+    selectSeason = drawEpisodes(guide, ref, data, remote, send, stale, loading, view._keep?.season);
     selectSeason?.(q);
-    if (guide.isConnected) focusGuide(guide, q);
+    if (guide.isConnected && !view._keep) focusGuide(guide, q);
   }
+  const url = '/api/video/' + (episode ? 'tmdb/' : 'guide/') + ref;
+  const known = view._keep && shownGuide?.url === url ? shownGuide.result : null;
   if (series) {
-    draw(null, false, ME.tmdb_configured);
+    draw(null, false, ME.tmdb_configured && !known);
     // Season links are real history entries. Reuse this show's guide for
     // clicks and Back/Forward, including while its TMDB request is pending.
     view._onLocationChange = () => {
@@ -115,28 +126,33 @@ async function pageVideoTitle(view, q, ref) {
     };
   }
   if (!ME.tmdb_configured) {
-    if (series) view._afterAttach = () => focusGuide(guide, q);
+    if (series && !view._keep) view._afterAttach = () => focusGuide(guide, q);
     return;
   }
+  const notice = $('.guide-notice', view);
+  function show(result) {
+    const d = episode ? result : result?.guide;
+    notice.textContent = result?.stale ? 'Showing saved dates because TMDB could not be refreshed.' : '';
+    if (!d) return;
+    shownGuide = { url, result };
+    const release = episode ? d.aired : d.release;
+    foundRelease(release);
+    if (series) draw(d, result.stale);
+    const hero = $('.title-feature', view);
+    if (d.backdrop) hero.insertAdjacentHTML('afterbegin', html`<img src="${d.backdrop}" alt="">`.s);
+    if (d.image) hero.insertAdjacentHTML('beforeend', html`<img class="feature-poster" src="${d.image}" alt="">`.s);
+    $('h1', hero).textContent = tmdbLabel(name, d);
+    if (d.episode) $('.episode-name', hero).textContent = d.episode;
+    $('.detail-meta', hero).innerHTML = html`<p>${[...(d.genres || []), d.runtime && d.runtime + ' min', release && releaseDay(release), !episode && d.status].filter(Boolean).join(' · ')}</p>
+      <p>${d.overview}</p>
+      <a href="https://www.themoviedb.org/${d.kind}/${d.id}" target="_blank" rel="noopener">View on TMDB ↗</a>`.s;
+  }
+  if (known) { show(known); return; }
   view._afterAttach = () => {
     const controller = new AbortController();
     currentCleanup = () => controller.abort();
-    const notice = $('.guide-notice', view);
-    const url = '/api/video/' + (episode ? 'tmdb/' : 'guide/') + ref;
     api(url, { signal: controller.signal }).then(result => {
-      if (!view.isConnected || controller.signal.aborted) return;
-      const d = episode ? result : result.guide;
-      notice.textContent = result?.stale ? 'Showing saved dates because TMDB could not be refreshed.' : '';
-      if (!d) return;
-      if (series) draw(d, result.stale);
-      const hero = $('.title-feature', view);
-      if (d.backdrop) hero.insertAdjacentHTML('afterbegin', html`<img src="${d.backdrop}" alt="">`.s);
-      if (d.image) hero.insertAdjacentHTML('beforeend', html`<img class="feature-poster" src="${d.image}" alt="">`.s);
-      $('h1', hero).textContent = tmdbLabel(name, d);
-      if (d.episode) $('.episode-name', hero).textContent = d.episode;
-      $('.detail-meta', hero).innerHTML = html`<p>${[...(d.genres || []), d.runtime && d.runtime + ' min', !episode && d.release && releaseDay(d.release), !episode && d.status].filter(Boolean).join(' · ')}</p>
-        <p>${d.overview}</p>
-        <a href="https://www.themoviedb.org/${d.kind}/${d.id}" target="_blank" rel="noopener">View on TMDB ↗</a>`.s;
+      if (view.isConnected && !controller.signal.aborted) show(result);
     }).catch(err => {
       if (!controller.signal.aborted) {
         notice.textContent = err.message + ' · Showing local records.';
@@ -146,7 +162,7 @@ async function pageVideoTitle(view, q, ref) {
   };
 }
 
-function drawEpisodes(box, ref, data, remote, save, stale, loading) {
+function drawEpisodes(box, ref, data, remote, send, stale, loading, shown) {
   const groups = new Map();
   const season = n => {
     if (!groups.has(n)) groups.set(n, { n, name: n ? 'Season ' + n : 'Specials', episodes: new Map() });
@@ -167,11 +183,11 @@ function drawEpisodes(box, ref, data, remote, save, stale, loading) {
   for (const ep of data.episodes) {
     const group = season(ep.season);
     const match = group.episodes.get(ep.number);
-    group.episodes.set(ep.number, { aired:!remote, ...match, ...ep, name:ME.tmdb_language && match?.name || ep.name || match?.name });
+    group.episodes.set(ep.number, { aired:!remote, ...match, ...ep, runtime: match?.runtime, name:ME.tmdb_language && match?.name || ep.name || match?.name });
   }
   const seasons = [...groups.values()].sort((a,b) => (a.n || Infinity) - (b.n || Infinity));
   if (!seasons.length) {
-    box.innerHTML = empty('No episodes yet', 'Log an episode in Watch history or connect TMDB for a season guide.').s;
+    box.innerHTML = empty('No episodes yet', 'Log an episode or connect TMDB for a season guide.').s;
     return;
   }
   for (const s of seasons) s.rows = [...s.episodes.values()].sort((a,b) => a.number-b.number);
@@ -180,9 +196,24 @@ function drawEpisodes(box, ref, data, remote, save, stale, loading) {
   const watched = aired.filter(ep => ep.plays).length;
   const next = aired.find(ep => !ep.plays);
   const future = regular.filter(ep => ep.date > data.today).sort((a,b) => a.date.localeCompare(b.date))[0];
-  const initial = groups.get(next?.season) || groups.get(future?.season) || seasons[0];
+  const initial = groups.get(Number(shown ?? NaN)) || groups.get(next?.season) || groups.get(future?.season) || seasons[0];
   const link = ep => titleURL(ref, true, ep.season, ep.number);
-  box.innerHTML = html`<section class="section">
+  const unseen = aired.filter(ep => !ep.plays), seen = seasons.flatMap(s => s.rows).filter(ep => ep.plays);
+  const dates = episodes => episodes.map(ep => ({ ep, ref: ep.plays && 'video:' + ep.watches[0].id, at: ep.watches?.[0]?.at, release: ep.date, runtime: ep.runtime }));
+  const log = items => send('history?unwatched=1', 'POST', items.map(({ ep, at }) => ({ ...ep.media, watched_at: new Date(at * 1000).toISOString() })));
+  const mark = episodes => openDateDialog({
+    title: 'Mark ' + plural(episodes.length, 'episode') + ' watched', action: 'Mark watched', items: dates(episodes), save: log,
+  });
+  // Rewatches keep their dates. Only the latest watch of each episode moves.
+  const redate = episodes => openDateDialog({
+    title: 'Change date of ' + plural(episodes.length, 'episode'), action: 'Save', editing: true, items: dates(episodes),
+    save: async items => { await moveEntries(items); toast(plural(items.length, 'episode') + ' changed'); refresh(); },
+  });
+  const unwatch = episodes => {
+    const watches = episodes.flatMap(ep => ep.watches.map(w => ({ ref: 'video:' + w.id, at: w.at })));
+    deleteEntries(watches, `Mark ${plural(episodes.length, 'episode')} as unwatched? This deletes ${plural(watches.length, 'watch', 'watches')}.`);
+  };
+  box.innerHTML = html`<section class="section" data-watches="${seen.flatMap(ep => ep.watches.map(w => w.id)).join()}">
     <div class="section-head"><h2>Episode progress</h2>
       <span class="muted small">${watched} of ${plural(aired.length, remote ? 'aired episode' : 'known episode')}</span></div>
     <div class="progress"><i style="width:${100 * watched / (aired.length || 1)}%"></i></div>
@@ -191,6 +222,10 @@ function drawEpisodes(box, ref, data, remote, save, stale, loading) {
         : remote && !stale && aired.length ? 'Caught up on aired episodes' : ''}
       ${future ? html`<a href="${link(future)}">Next air date · ${releaseDay(future.date)}</a>` : ''}
     </div>
+    ${loading ? '' : html`<div class="row wrap show-actions">
+      ${unseen.length ? html`<button class="btn small" data-show="mark">Mark ${plural(unseen.length, 'episode')} watched…</button>` : ''}
+      ${seen.length > 1 ? html`<button class="btn small" data-show="redate">Change watch dates…</button>` : ''}
+    </div>`}
     <nav class="season-tabs" aria-label="Seasons">${seasons.map(s => html`<a href="${titleURL(ref, true, s.n)}" data-season-number="${s.n}">
       ${s.image ? html`<img src="${s.image}" alt="" loading="lazy">` : html`<span class="season-number">${s.n || '★'}</span>`}
       <b>${s.name}</b><span class="small muted">${s.rows.filter(ep => ep.plays).length} / ${s.rows.length} watched</span>
@@ -198,11 +233,14 @@ function drawEpisodes(box, ref, data, remote, save, stale, loading) {
     <div class="season-panel"></div>
   </section>`.s;
 
+  for (const b of $$('[data-show]', box)) b.onclick = () => b.dataset.show === 'mark' ? mark(unseen) : redate(seen);
   const panel = $('.season-panel', box);
   const tabs = $('.season-tabs', box);
   return (q, inPlace = false) => {
     const selected = (q.has('season') && groups.get(Number(q.get('season')))) || initial;
+    selection?.close();
     const pending = selected.rows.filter(ep => ep.aired && !ep.plays);
+    const done = selected.rows.filter(ep => ep.plays);
     const tab = $(`[data-season-number="${selected.n}"]`, tabs);
     $('[aria-current]', tabs)?.removeAttribute('aria-current');
     tab.setAttribute('aria-current', 'page');
@@ -217,13 +255,17 @@ function drawEpisodes(box, ref, data, remote, save, stale, loading) {
     }
     panel.innerHTML = html`
       <div class="row wrap season-heading"><h2>${selected.name}</h2><span class="spacer"></span>
-        ${pending.length ? html`<button class="ghost small" data-season>Mark ${plural(pending.length, 'episode')} watched</button>` : ''}</div>
-      ${selected.rows.map(ep => html`<div class="guide-row ${Number(q.get('episode')) === ep.number ? 'selected' : ''}">
+        ${pending.length ? html`<button class="ghost small" data-season="mark">Mark ${plural(pending.length, 'episode')} watched…</button>` : ''}
+        ${done.length ? html`<button class="ghost small" data-season="redate">Change dates…</button>` : ''}
+        ${pending.length + done.length > 1 ? selectButton() : ''}</div>
+      ${selected.rows.map(ep => html`<div class="guide-row ${Number(q.get('episode')) === ep.number ? 'selected' : ''}" data-number="${ep.number}">
+        ${ep.plays || ep.aired ? entryPick(epLabel(ep.season, ep.number)) : ''}
         <span class="muted">${epLabel(ep.season,ep.number)}</span>
         <div>${ep.ref ? html`<a href="${titleURL(ep.ref)}"><b>${ep.name || 'Episode ' + ep.number}</b></a>` : html`<b>${ep.name || 'Episode ' + ep.number}</b>`}
           <div class="muted small">${[ep.date ? releaseDay(ep.date) : ep.aired ? '' : 'Air date unknown', ep.runtime && ep.runtime + ' min'].filter(Boolean).join(' · ')}</div></div>
-        ${ep.plays ? html`<a href="${titleURL(ep.ref)}" class="seen">✓ ${ep.plays > 1 ? plural(ep.plays,'play') : 'Watched'}</a>`
-          : ep.aired ? html`<button class="ghost small" data-episode="${ep.number}">Mark watched</button>` : html`<span class="muted">${ep.date ? 'Upcoming' : 'Undated'}</span>`}
+        ${ep.plays ? html`<span class="row seen-on"><a href="${titleURL(ep.ref)}" class="seen">✓ ${ep.plays > 1 ? plural(ep.plays,'play') : 'Watched'}<small title="${fmtStamp(ep.watches[0].at)}">${fmtDate(ep.watches[0].at)}</small></a>
+            <button class="icon-btn" data-redate title="Change date" aria-label="Change date of ${epLabel(ep.season, ep.number)}">${raw(icons.pencil)}</button></span>`
+          : ep.aired ? watchButton('Mark watched', 'data-episode', true) : html`<span class="muted">${ep.date ? 'Upcoming' : 'Undated'}</span>`}
       </div>`)}
       `.s;
     if (inPlace && q.has('episode')) $('.selected', panel)?.scrollIntoView({block:'center'});
@@ -232,15 +274,19 @@ function drawEpisodes(box, ref, data, remote, save, stale, loading) {
       for (const b of $$('button', panel)) b.disabled = true;
       return;
     }
-    function log(episodes) {
-      const watched_at = new Date().toISOString();
-      save('history?unwatched=1','POST',episodes.map(ep => ({...ep.media, watched_at})));
-    }
-    for (const b of $$('[data-episode]', panel)) b.onclick = () => log([selected.episodes.get(Number(b.dataset.episode))]);
-    const all = $('[data-season]', panel);
-    if (all) all.onclick = () => {
-      if (confirm('Log ' + plural(pending.length,'unwatched episode') + ' from ' + selected.name + ' now?')) log(pending);
+    const episodeOf = el => selected.episodes.get(Number(el.closest('.guide-row').dataset.number));
+    for (const b of $$('[data-episode]', panel)) b.onclick = () => {
+      const ep = episodeOf(b);
+      if (b.hasAttribute('data-dated')) mark([ep]); else log([{ ep, at: nowSeconds() }]).catch(err => toast(err.message, true));
     };
+    for (const b of $$('[data-redate]', panel)) b.onclick = () => redate([episodeOf(b)]);
+    for (const b of $$('[data-season]', panel)) b.onclick = () => b.dataset.season === 'mark' ? mark(pending) : redate(done);
+    const seenRow = row => episodeOf(row).plays;
+    bindSelect(panel, panel, [
+      ['Mark watched', rows => mark(rows.map(episodeOf)), 'primary', row => !seenRow(row)],
+      ['Change date', rows => redate(rows.map(episodeOf)), 'btn', seenRow],
+      ['Mark unwatched', rows => unwatch(rows.map(episodeOf)), 'danger', seenRow],
+    ]);
   };
 }
 

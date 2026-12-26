@@ -34,6 +34,7 @@ const (
 	KeyEnabled = "relay_enabled"
 	KeyURL     = "relay_url"
 	KeyToken   = "relay_token"
+	KeyEdits   = "relay_edits"
 )
 
 type userStatus struct {
@@ -46,8 +47,11 @@ type Relay struct {
 	client *http.Client
 	wake   chan struct{}
 
-	mu     sync.Mutex
-	status map[int64]*userStatus
+	started time.Time
+
+	mu      sync.Mutex
+	status  map[int64]*userStatus
+	deleted map[string]time.Time // copies deleted on the target, by user, time and names
 }
 
 func New(st *store.Store) *Relay {
@@ -63,7 +67,7 @@ func New(st *store.Store) *Relay {
 			return nil
 		},
 	}
-	return &Relay{st: st, client: hc, wake: make(chan struct{}, 1), status: map[int64]*userStatus{}}
+	return &Relay{st: st, client: hc, wake: make(chan struct{}, 1), started: time.Now(), status: map[int64]*userStatus{}, deleted: map[string]time.Time{}}
 }
 
 func (r *Relay) userConfig(userID int64) (enabled bool, base, token string) {
@@ -156,6 +160,12 @@ func (r *Relay) flushAll(ctx context.Context) {
 	for _, uid := range uids {
 		for ctx.Err() == nil && r.flushUser(ctx, uid) {
 		}
+		// Edits need the listens before them to have arrived; moved listens are
+		// submitted again afterwards.
+		if r.flushEdits(ctx, uid) {
+			for ctx.Err() == nil && r.flushUser(ctx, uid) {
+			}
+		}
 	}
 }
 
@@ -218,7 +228,7 @@ func (r *Relay) fail(ctx context.Context, userID int64, ids []int64, attempts in
 	if d > time.Hour {
 		d = time.Hour
 	}
-	log.Printf("relay (user %d): %v (retrying %d listens in %s)", userID, err, len(ids), d)
+	log.Printf("relay (user %d): %v (retrying %d items in %s)", userID, err, len(ids), d)
 	r.st.RelayRetry(ctx, ids, time.Now().Add(d))
 	r.setStatus(userID, err.Error(), 0)
 }
@@ -302,26 +312,42 @@ func (r *Relay) Validate(ctx context.Context, base, token string) (string, error
 }
 
 func (r *Relay) submit(ctx context.Context, base, token, typ string, payload []json.RawMessage) (int, error) {
+	return r.call(ctx, "POST", base, "/1/submit-listens", token, map[string]any{"listen_type": typ, "payload": payload}, nil)
+}
+
+// call sends one API request and decodes the answer into out, if given.
+func (r *Relay) call(ctx context.Context, method, base, path, token string, in, out any) (int, error) {
 	if pu, err := url.Parse(base); err != nil || (pu.Scheme != "http" && pu.Scheme != "https") || pu.Host == "" {
 		return 0, errors.New("relay URL must be a valid http:// or https:// URL")
 	}
-	body := mustJSON(map[string]any{"listen_type": typ, "payload": payload})
-	req, err := http.NewRequestWithContext(ctx, "POST", base+"/1/submit-listens", bytes.NewReader(body))
+	var body io.Reader
+	if in != nil {
+		body = bytes.NewReader(mustJSON(in))
+	}
+	req, err := http.NewRequestWithContext(ctx, method, base+path, body)
 	if err != nil {
 		return 0, err
 	}
 	req.Header.Set("Authorization", "Token "+token)
-	req.Header.Set("Content-Type", "application/json")
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Header.Set("User-Agent", userAgent)
 	resp, err := r.client.Do(req)
 	if err != nil {
 		return 0, err
 	}
 	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode == 200 {
+		if out != nil {
+			if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(out); err != nil {
+				return 0, fmt.Errorf("unexpected answer to %s: %w", path, err)
+			}
+		}
+		waitForQuota(ctx, resp.Header)
 		return 200, nil
 	}
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	var e struct {
 		Error string `json:"error"`
 	}

@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS users (
 	relay_enabled INTEGER NOT NULL DEFAULT 0,
 	relay_url     TEXT NOT NULL DEFAULT '',
 	relay_token   TEXT NOT NULL DEFAULT '',
+	relay_edits   INTEGER NOT NULL DEFAULT 0, -- also change and delete relayed listens
 	latest_import INTEGER NOT NULL DEFAULT 0,
 	created_at    INTEGER NOT NULL
 );
@@ -206,6 +207,11 @@ CREATE TABLE IF NOT EXISTS listen_artists (
 CREATE INDEX IF NOT EXISTS listen_artists_time ON listen_artists(user_id, listened_at, artist_id);
 CREATE INDEX IF NOT EXISTS listen_artists_listen ON listen_artists(listen_id);
 
+-- the delete triggers look up first and last listens across all users
+CREATE INDEX IF NOT EXISTS listens_track_time ON listens(track_id, listened_at);
+CREATE INDEX IF NOT EXISTS listens_album_time ON listens(album_id, listened_at);
+CREATE INDEX IF NOT EXISTS listen_artists_artist_time ON listen_artists(artist_id, listened_at);
+
 CREATE TRIGGER IF NOT EXISTS listens_ai AFTER INSERT ON listens BEGIN
 	INSERT OR IGNORE INTO listen_artists(user_id, artist_id, listened_at, listen_id)
 		SELECT NEW.user_id, artist_id, NEW.listened_at, NEW.id FROM track_artists WHERE track_id = NEW.track_id;
@@ -312,10 +318,11 @@ CREATE INDEX IF NOT EXISTS import_jobs_user ON import_jobs(user_id, id DESC);
 CREATE TABLE IF NOT EXISTS relay_queue (
 	id         INTEGER PRIMARY KEY,
 	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-	payload    TEXT NOT NULL,   -- one ListenBrainz listen as JSON
+	payload    TEXT NOT NULL,   -- one ListenBrainz listen or RelayEdit as JSON
 	created_at INTEGER NOT NULL,
 	attempts   INTEGER NOT NULL DEFAULT 0,
-	next_try   INTEGER NOT NULL DEFAULT 0
+	next_try   INTEGER NOT NULL DEFAULT 0,
+	kind       TEXT NOT NULL DEFAULT '' -- '' = listen, 'edit' = RelayEdit
 );
 CREATE INDEX IF NOT EXISTS relay_queue_user ON relay_queue(user_id, next_try, id);
 
@@ -361,6 +368,15 @@ func Open(path string, loc *time.Location) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
+	for _, c := range [][3]string{
+		{"users", "relay_edits", "INTEGER NOT NULL DEFAULT 0"},
+		{"relay_queue", "kind", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrate %s: %w", c[0], err)
+		}
+	}
 	// Ensure a default admin user exists on fresh databases.
 	var userCount int
 	db.QueryRow(`SELECT count(*) FROM users`).Scan(&userCount)
@@ -376,6 +392,16 @@ func Open(path string, loc *time.Location) (*Store, error) {
 	st := &Store{db: db}
 	st.loc.Store(loc)
 	return st, nil
+}
+
+// addColumn adds a column that older databases do not have yet.
+func addColumn(db *sql.DB, table, column, decl string) error {
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name=?`, table, column).Scan(&n); err != nil || n > 0 {
+		return err
+	}
+	_, err := db.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + decl)
+	return err
 }
 
 // migrateSingleToMulti upgrades a single-user v1 database in place, assigning

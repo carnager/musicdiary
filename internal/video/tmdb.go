@@ -179,6 +179,7 @@ type tmdbTitle struct {
 	OriginalName  string `json:"original_name"`
 	Date          string `json:"release_date"`
 	First         string `json:"first_air_date"`
+	Air           string `json:"air_date"`
 	Overview      string `json:"overview"`
 	Poster        string `json:"poster_path"`
 	Backdrop      string `json:"backdrop_path"`
@@ -215,6 +216,7 @@ type details struct {
 	Runtime    int          `json:"runtime,omitempty"`
 	Genres     []string     `json:"genres,omitempty"`
 	Episode    string       `json:"episode,omitempty"`
+	Aired      string       `json:"aired,omitempty"`
 }
 
 func posterURL(path string) string {
@@ -391,6 +393,7 @@ func (c *tmdbClient) resolve(ctx context.Context, token string, m Media) (detail
 				info.Overview = episode.Overview
 			}
 			info.Runtime = episode.Runtime
+			info.Aired = episode.Air
 		}
 	}
 	return info, nil

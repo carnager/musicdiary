@@ -43,6 +43,7 @@ func (s *Server) mount(spec string) error {
 				return s.account(func(w http.ResponseWriter, r *http.Request) { h(w, r, actorFrom(r).ID) })
 			})
 			s.video = v
+			s.mux.HandleFunc("GET /u/{user}/video/badge/{spec}", s.handleVideoBadge)
 			s.feeds[name] = v.Feed
 		default:
 			return fmt.Errorf("unknown module %q (choose music, video or music,video)", name)
@@ -53,7 +54,15 @@ func (s *Server) mount(spec string) error {
 }
 
 func (s *Server) musicFeed(ctx context.Context, q diary.Query) ([]diary.Event, map[string]int64, error) {
-	filter := store.ListenQuery{UserID: q.UserID, Min: q.From, Max: q.To, CursorBefore: q.Before, CursorBeforeID: q.BeforeID, Limit: q.Limit}
+	if q.Kind != "" && q.Kind != "track" {
+		return nil, map[string]int64{"track": 0}, nil
+	}
+	filter := store.ListenQuery{UserID: q.UserID, Min: q.From, Max: q.To, Search: q.Search, Ascending: q.Ascending, Limit: q.Limit}
+	if q.Ascending {
+		filter.CursorAfter, filter.CursorAfterID = q.Before, q.BeforeID
+	} else {
+		filter.CursorBefore, filter.CursorBeforeID = q.Before, q.BeforeID
+	}
 	rows, err := s.st.Listens(ctx, filter)
 	if err != nil {
 		return nil, nil, err
@@ -64,7 +73,7 @@ func (s *Server) musicFeed(ctx context.Context, q diary.Query) ([]diary.Event, m
 		if l.AlbumID != 0 {
 			image = fmt.Sprintf("/img/album/%d", l.AlbumID)
 		}
-		events = append(events, diary.Event{Module: "music", ID: l.ID, At: l.ListenedAt, Kind: "track", Title: l.Track, Detail: l.Artist, Link: fmt.Sprintf("/track/%d", l.TrackID), Image: image})
+		events = append(events, diary.Event{Module: "music", ID: l.ID, At: l.ListenedAt, Kind: "track", Title: l.Track, Detail: l.Artist, Album: l.Album, Link: fmt.Sprintf("/track/%d", l.TrackID), Image: image})
 	}
 	n, err := s.st.CountListens(ctx, filter)
 	return events, map[string]int64{"track": n}, err
@@ -91,9 +100,14 @@ func (s *Server) handleDiary(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "invalid limit")
 		return
 	}
-	q := diary.Query{UserID: actorFrom(r).ID, From: rg.From, To: rg.To, Limit: limit + 1}
-	if only == "video" {
-		q.Search, q.Kind = params.Get("q"), params.Get("kind")
+	q := diary.Query{UserID: actorFrom(r).ID, From: rg.From, To: rg.To, Limit: limit + 1, Search: params.Get("q"), Kind: params.Get("kind")}
+	switch params.Get("order") {
+	case "", "desc":
+	case "asc":
+		q.Ascending = true
+	default:
+		apiError(w, 400, "order must be asc or desc")
+		return
 	}
 	var cursorModule string
 	if cursor := params.Get("before"); cursor != "" {
@@ -117,12 +131,15 @@ func (s *Server) handleDiary(w http.ResponseWriter, r *http.Request) {
 		if only != "" && name != only {
 			continue
 		}
-		// Sort by (time, module, local ID) descending. At the cursor second,
-		// include all rows from later modules and none from earlier modules.
+		// Sort by (time, module, local ID). At the cursor second, include
+		// all rows of modules that are still to come in that order and none
+		// of those already listed.
 		sub := q
 		if cursorModule != "" && name != cursorModule {
 			sub.BeforeID = 0
-			if name < cursorModule {
+			if q.Ascending && name > cursorModule {
+				sub.Before--
+			} else if !q.Ascending && name < cursorModule {
 				sub.Before++
 			}
 		}
@@ -137,6 +154,9 @@ func (s *Server) handleDiary(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	slices.SortFunc(events, func(a, b diary.Event) int {
+		if q.Ascending {
+			a, b = b, a
+		}
 		return cmp.Or(cmp.Compare(b.At, a.At), cmp.Compare(b.Module, a.Module), cmp.Compare(b.ID, a.ID))
 	})
 	next := ""

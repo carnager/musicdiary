@@ -13,7 +13,7 @@ go build -o musicdiary .
 ./musicdiary -listen :8420 -data /var/lib/musicdiary -tz Europe/Berlin
 ```
 
-On first start with music enabled an API token is printed. More tokens, passwords, users, API keys,
+On first start with music enabled an API token is printed. Create more tokens under **Devices**. Passwords, users, API keys,
 time zones and per-user public profiles are managed under **Settings**.
 
 CLI helpers (pass `-user <name>` to target a specific user):
@@ -22,13 +22,65 @@ CLI helpers (pass `-user <name>` to target a specific user):
 musicdiary token navidrome                  # create a token
 musicdiary password 'secret'                # set web password ("" disables in single-user mode)
 musicdiary import export.zip                # import a ListenBrainz/Last.fm export file
+musicdiary backup                           # write a database backup
 musicdiary user list                        # list users
 musicdiary user add alice 'secret'          # create a user (add --admin for admin role)
 musicdiary user delete alice                # delete a user and their listens
 musicdiary user admin alice on              # grant or revoke admin role
 ```
 
-Environment: `MD_LISTEN`, `MD_DATA`, `MD_MODULES`, `MD_TZ`, `MD_USER`, `MD_LASTFM_KEY`, `MD_FANART_KEY`, `MD_TMDB_TOKEN`.
+Environment: `MD_LISTEN`, `MD_DATA`, `MD_BACKUPS`, `MD_MODULES`, `MD_TZ`, `MD_USER`, `MD_LASTFM_KEY`, `MD_FANART_KEY`, `MD_TMDB_TOKEN`.
+
+### Browse, edit and export
+
+**Listens** and **Watch history** work alike. Search them, choose a period or
+type, and sort by newest or oldest. The export buttons download exactly what the
+page is showing, as CSV or JSON. The combined diary has the same tools
+apart from export. Dates and times use the time zone of your account.
+
+- Point at an entry and use the pencil to edit it, or the bin to delete it. For
+  a watch that is its date, for a listen also the artist, track and album.
+- **Select** picks several entries. Shift-click selects a range and **Select
+  day** a whole day. Change their dates together, with the gaps kept or all
+  at one time, or delete them. The change applies to all of them or, if
+  one can't move, to none. A mix of listens and watches is saved one diary
+  after the other. **Edit names** corrects the artist, track or album of the
+  selected listens. Names that differ only in upper and lower case count as
+  the same.
+- **Log album** on an album page adds a listen for each track, one after
+  another. The track list comes from MusicBrainz unless fetching metadata is
+  switched off.
+- **TV progress** can log the next episode of each show.
+- The calendar next to **Mark watched** logs a watch on another date. With
+  TMDB connected it offers the release day.
+- On a series page you can mark all aired episodes, a season or a selection as
+  watched, and change those dates later. Give them one time, space them by
+  runtime from the moment you started, or use their air dates. Changing the
+  date of an episode seen more than once moves its latest watch.
+
+**Import & export** and **Devices** in the sidebar hold each diary's imports,
+exports and connected players. Edits and deletions stay local unless you choose
+to [relay them](#relaying-to-listenbrainz). **Music ZIP** has all listens and
+loved tracks and can be imported again, like the library ZIP for Movies & TV.
+
+### Backups
+
+Admins can switch on backups every day, week or 30 days under **Settings →
+Backups**, set how many to keep, download them or make one right away.
+`musicdiary backup` does the same from a script. A backup is a compressed copy
+of the whole database, made while the server keeps running. It holds password
+hashes and access tokens, so keep it private.
+
+Backups go to `backups` in the data directory. Set `MD_BACKUPS` or `-backups` to
+a directory on another disk to survive a disk failure. Only files named like
+`musicdiary-20260101-030000.db.gz` (UTC) are cleaned up there.
+
+To restore, stop the server, move `musicdiary.db`, `musicdiary.db-wal` and
+`musicdiary.db-shm` away, and unpack the backup in their place:
+
+```sh
+gunzip -c musicdiary-20260101-030000.db.gz > /path/to/data/musicdiary.db
+```
 
 ### Metadata languages
 
@@ -125,8 +177,7 @@ has full access to the account, including device pairing.
 - Search at the top of Movies & TV to find titles across history, lists and
   playback positions. This works offline. Choose **Posters** or **List** on
   search and library pages. The browser remembers the layout.
-- **Watch history** lets you search by title, episode name or episode number (such
-  as `S02E04`), filter by date and media type, and log a watch at a local time.
+- **Watch history** also searches by episode name or number (such as `S02E04`).
 - **Watchlist**, **Ratings** and **Collection** support manual additions and
   optional TMDB search. Filter by watch status or type and sort by title,
   date or rating. A show counts as watched once you have seen an episode.
@@ -157,8 +208,23 @@ has full access to the account, including device pairing.
   Dates are TMDB's primary movie release and episode air dates, so local
   availability can vary. The account time zone determines today.
 - **Statistics** shows plays, distinct titles, repeat plays within the
-  selected period, active days, longest streak, top series and viewing
-  times in your account time zone. Click a chart bar for that period's history.
+  selected period, watch time, active days, longest streak, top series and
+  viewing times in your account time zone. Click a chart bar for that
+  period's history. A rewatch is any play of something you had seen before.
+- **Reports** recap a week, month or year and compare it with the one
+  before: watch time, movies, episodes, new titles, most watched series,
+  genres, release years, biggest binge, viewing rhythm and milestones. The
+  yearly report adds a title for each month. **Download card** saves a
+  summary image.
+- Watch time and genres need TMDB. Opening a report or the statistics looks
+  up titles without a saved guide. Above 40 titles it waits for you to press
+  the button. A plus sign marks a total that leaves out plays with an unknown
+  running time.
+- **Badges** builds live images of what you watch for websites and forum
+  signatures. They need the public Movies & TV profile and show no more than
+  it does: titles, dates and totals. They never contact TMDB, so posters and
+  watch time appear once you have opened a title or a report. The live title
+  needs **Also show what I’m watching now**.
 
 #### Connect Cinnamon
 
@@ -222,8 +288,7 @@ Recommendations, social features and custom Trakt lists are outside this subset.
 
 #### Import a Trakt export
 
-With video enabled, open **Movies & TV → Watch history → Import ZIP or JSON** and
-select the original Trakt ZIP. The diary reads numbered and unnumbered
+With video enabled, open **Movies & TV → Import & export** and drop or select the original Trakt ZIP. The diary reads numbered and unnumbered
 history pages, playback positions, watchlist entries, movie/show/episode
 ratings and collected movies and episodes. The **Watchlist**, **Ratings**
 and **Collection** tabs show the imported lists. Only completed watches
@@ -237,13 +302,13 @@ resume points. A pause older than a completed watch is skipped.
 
 You can also send the raw ZIP or JSON file body to `POST /api/video/import`
 using a web session. The response includes new counts by category and the
-number skipped. **Export library ZIP** downloads this account's watches,
+number skipped. **Library ZIP** downloads this account's watches,
 resume points, watchlist, ratings, collection and explicit show statuses.
 Automation preferences stay local to the account. Import the ZIP on another
-installation using the same button as a Trakt ZIP. The same size limits
+installation the same way as a Trakt ZIP. The same size limits
 apply. It excludes device tokens, credentials and cached artwork. Imports
 merge into existing data, so use an empty account for a clean restore.
-**Export history JSON** downloads just watches in this format.
+**Watches JSON** downloads just watches in this format.
 
 ```json
 [
@@ -305,7 +370,8 @@ playback rules and device credentials in `internal/video`.
 The browser registers built-in modules in `web/static/app.js`. Each declares
 its home, navigation and routes in `web/static/music.js` or
 `web/static/video.js`. The title and release pages live in
-`web/static/video-pages.js`. The shared timeline is in `web/static/diary.js`.
+`web/static/video-pages.js`. History pages, selection and the date dialog are
+shared in `web/static/entries.js`.
 The per-account `home_module` setting accepts an enabled module ID.
 `GET /api/video/home` returns the video shelves. `GET /api/video/titles?q=…`
 searches the signed-in user's local titles with optional `kind` and `offset`
@@ -314,6 +380,11 @@ parameters. Use `kind=movie` or `kind=show` without a query to browse.
 references needing refresh. `GET /api/video/guide/{source}/{id}` resolves
 one local reference. `POST /api/video/history?unwatched=1` skips any
 previously watched title when logging episodes in bulk.
+`GET /api/video/history` exports watches with `format=json|csv` and the
+filters `period`, `date`, `from`, `to`, `q`, `kind` and `order`. `PATCH` on the
+same path moves a list of `{"id","watched_at"}` and `DELETE` removes
+`{"ids":[…]}`. `POST /api/video/finish/{source}/{id}` accepts an optional
+`{"watched_at"}`.
 `GET /api/video/tracking` returns the TV dashboard. Use
 `PUT /api/video/tracking/{source}/{id}` with a `state` of `auto`, `watching`,
 `paused`, `completed` or `dropped` on a show or one of its episodes.
@@ -375,7 +446,7 @@ Create a token for the system service with
 
 Point any client with a custom ListenBrainz URL (Navidrome, Jellyfin, Pano
 Scrobbler, Web Scrobbler, multi-scrobbler, mpdscribble, …) at
-`https://your-host/` and use a token from Settings.
+`https://your-host/` and use a token from **Devices**.
 
 ### Relaying to ListenBrainz
 
@@ -385,6 +456,12 @@ musicdiary (ListenBrainz API or native API) is then forwarded to
 listenbrainz.org, or to another ListenBrainz-compatible server if you set one.
 Imports are not relayed. Listens are queued in the database and retried with
 backoff, so outages and restarts don't lose them.
+
+**Also change and delete listens there** repeats your edits and deletions on the
+other server from then on. The copy is found by its time, artist and track; a
+listen without a copy is not added. ListenBrainz carries out deletions once an
+hour, so the old entry can stay visible for a while. A listen moved back to a
+time it was just moved away from is sent again after that hour.
 
 Implemented ListenBrainz endpoints:
 
@@ -408,9 +485,12 @@ Period parameters everywhere: `period=week|month|year|all|day|7d|30d|90d|365d|cu
 
 ```
 GET    /api/me
-GET    /api/listens?limit&before&after&from&to&order&artist_id&album_id&track_id
+GET    /api/listens?limit&before&after&period&date&from&to&q&order&artist_id&album_id&track_id
 POST   /api/listens                {"artist","track","album","listened_at"} or an array
-DELETE /api/listens/{id}
+PATCH  /api/listens                [{"id","listened_at","artist","track","album"}, …] changes the
+                                   given fields of all listens or of none
+DELETE /api/listens                {"ids":[…]}
+PATCH|DELETE /api/listens/{id}
 GET    /api/now-playing            POST /api/now-playing
 GET    /api/stats/overview         totals, deltas vs previous period, streaks, busiest day
 GET    /api/stats/top/{artists|albums|tracks}?limit&offset   with previous rank
@@ -421,8 +501,9 @@ GET    /api/stats/insights         top genres, release decades/years, artist ori
 GET    /api/stats/milestones       scrobble milestones (1st, 100th, 1000th, …)
 GET    /api/stats/report           full weekly, monthly or yearly listening report
 GET    /api/tags/{tag}             artists & albums for a genre/tag
-GET    /api/export?format=jsonl|csv  streaming backup/export (supports listen filters)
+GET    /api/export?format=jsonl|csv|zip  streaming export (supports listen filters; zip adds loved tracks)
 GET    /api/artists/{id}  /api/artists/{id}/tracks  /api/albums/{id}  /api/tracks/{id}
+GET    /api/albums/{id}/tracklist  track order and lengths from MusicBrainz
 POST   /api/{artists|albums}/{id}/refresh
 GET    /api/search?q=
 GET    /api/loved                  PUT|DELETE /api/tracks/{id}/love
@@ -432,9 +513,13 @@ POST   /api/imports/file           multipart "file"
 GET    /api/imports                DELETE /api/imports/{id}
 GET|PUT /api/settings, GET|POST|DELETE /api/tokens
 GET|POST /api/users, PUT|DELETE /api/users/{id}   admin user management
+GET|POST /api/backups, GET /api/backups/{name}    admin database backups
 GET    /api/relay                  POST /api/relay/test, /api/relay/retry, DELETE /api/relay/queue
 GET    /img/{artist|album}/{id}    cached artwork (?v=bg for artist backgrounds)
 GET    /u/{user}/badge/{kind}.{svg|png|jpg}  public profile badges (now-playing, recent, top, stats, pill, collage)
+GET    /u/{user}/video/badge/{kind}.{svg|png|jpg}  Movies & TV badges (now-watching, recent, top, stats, pill, collage)
+GET    /api/video/stats            plays, watch time, streaks and top series for a period
+GET    /api/video/report           weekly, monthly or yearly viewing report
 ```
 
 ## Imports

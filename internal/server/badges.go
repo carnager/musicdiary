@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"fmt"
@@ -207,141 +208,114 @@ func (s *Server) handleBadge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	spec := r.PathValue("spec")
-	dot := strings.LastIndex(spec, ".")
-	if dot <= 0 || dot == len(spec)-1 {
+	b, ok := parseBadge(r)
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	kind := strings.ToLower(spec[:dot])
-	ext := strings.ToLower(spec[dot+1:])
-	if ext == "jpeg" {
-		ext = "jpg"
-	}
-	if ext != "svg" && ext != "png" && !(ext == "jpg" && kind == "collage") {
-		http.NotFound(w, r)
-		return
-	}
+	ext, theme, width := b.ext, b.theme, b.width
+	ctx, q := r.Context(), r.URL.Query()
+	mode := strings.ToLower(strings.TrimSpace(q.Get("mode")))
+	limit := min(max(int(qInt(r, "limit", 5)), 1), 10)
 
-	theme := themeFromRequest(r)
-	width := int(qInt(r, "width", 440))
-	if width < 300 {
-		width = 300
-	} else if width > 640 {
-		width = 640
-	}
-
-	isLive := kind == "now-playing" || kind == "recent" || (kind == "pill" && (r.URL.Query().Get("mode") == "" || strings.EqualFold(r.URL.Query().Get("mode"), "now")))
-	ver := s.st.Version()
-	now := time.Now()
-	loc := s.st.UserLocation(u.ID)
-	cacheKey := strconv.FormatInt(u.ID, 10) + ":" + kind + "." + ext + "?" + r.URL.RawQuery + "@" + now.In(loc).Format("2006-01-02")
-	if isLive {
-		if np, err := s.st.NowPlaying(r.Context(), u.ID); err == nil && np != nil {
-			cacheKey += fmt.Sprintf("|np:%d:%d:%s", np.StartedAt, np.TrackID, np.Track)
-		} else {
-			cacheKey += "|np:none"
-		}
-	}
-
-	var maxAge int
-	if isLive {
-		maxAge = 30
-	} else {
-		maxAge = 300
-	}
-
-	s.badgeMu.Lock()
-	cb, ok := s.badgeCache[cacheKey]
-	s.badgeMu.Unlock()
-	if ok && cb.ver == ver && (cb.exp == 0 || now.Unix() < cb.exp) {
-		writeBadgeResponse(w, ext, maxAge, cb.body)
-		return
-	}
-
-	var body []byte
-	switch kind {
+	var render func() ([]byte, error)
+	switch b.kind {
 	case "now-playing":
-		body, err = s.renderNowPlayingBadge(r.Context(), u, ext, theme, width)
+		render = func() ([]byte, error) { return s.renderNowPlayingBadge(ctx, u, ext, theme, width) }
 	case "recent":
-		limit := int(qInt(r, "limit", 5))
-		if limit < 1 {
-			limit = 1
-		} else if limit > 10 {
-			limit = 10
-		}
-		body, err = s.renderRecentBadge(r.Context(), u, ext, theme, width, limit)
+		render = func() ([]byte, error) { return s.renderRecentBadge(ctx, u, ext, theme, width, limit) }
 	case "top":
-		topKind := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("type")))
-		if topKind == "" {
-			topKind = "artists"
-		}
+		topKind := cmp.Or(strings.ToLower(strings.TrimSpace(q.Get("type"))), "artists")
 		if topKind != "artists" && topKind != "albums" && topKind != "tracks" {
 			http.Error(w, "type must be artists, albums or tracks", 400)
 			return
 		}
-		period := badgePeriod(r.URL.Query().Get("period"), "7d")
-		limit := int(qInt(r, "limit", 5))
-		if limit < 1 {
-			limit = 1
-		} else if limit > 10 {
-			limit = 10
-		}
-		body, err = s.renderTopBadge(r.Context(), u, ext, theme, width, topKind, period, limit)
+		period := badgePeriod(q.Get("period"), "7d")
+		render = func() ([]byte, error) { return s.renderTopBadge(ctx, u, ext, theme, width, topKind, period, limit) }
 	case "stats":
-		period := badgePeriod(r.URL.Query().Get("period"), "all")
-		body, err = s.renderStatsBadge(r.Context(), u, ext, theme, width, period)
+		period := badgePeriod(q.Get("period"), "all")
+		render = func() ([]byte, error) { return s.renderStatsBadge(ctx, u, ext, theme, width, period) }
 	case "pill":
-		mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
-		if mode == "" {
-			mode = "now"
-		}
-		defPeriod := "7d"
+		mode = cmp.Or(mode, "now")
+		period := "7d"
 		if mode == "scrobbles" {
-			defPeriod = "all"
+			period = "all"
 		}
-		period := badgePeriod(r.URL.Query().Get("period"), defPeriod)
-		body, err = s.renderPillBadge(r.Context(), u, ext, theme, mode, period)
+		period = badgePeriod(q.Get("period"), period)
+		render = func() ([]byte, error) { return s.renderPillBadge(ctx, u, ext, theme, mode, period) }
 	case "collage":
-		cols, rows := parseGrid(r.URL.Query().Get("grid"))
-		period := badgePeriod(r.URL.Query().Get("period"), "7d")
-		titles := r.URL.Query().Get("titles") != "0"
-		plays := r.URL.Query().Get("plays") == "1"
-		defCell := 200
+		cols, rows := parseGrid(q.Get("grid"))
+		period := badgePeriod(q.Get("period"), "7d")
+		size := int64(200)
 		if rows <= 2 && cols >= 4 {
-			defCell = 150
+			size = 150
 		} else if cols >= 5 || rows >= 5 {
-			defCell = 160
+			size = 160
 		}
-		cell := int(qInt(r, "size", int64(defCell)))
-		if cell < 64 {
-			cell = 64
-		} else if cell > 300 {
-			cell = 300
+		cell := min(max(int(qInt(r, "size", size)), 64), 300)
+		render = func() ([]byte, error) {
+			return s.renderCollageBadge(ctx, u, ext, period, cols, rows, cell, q.Get("titles") != "0", q.Get("plays") == "1")
 		}
-		body, err = s.renderCollageBadge(r.Context(), u, ext, period, cols, rows, cell, titles, plays)
 	default:
 		http.NotFound(w, r)
 		return
 	}
 
-	if err != nil {
-		serverError(w, err)
-		return
+	key, maxAge, ttl := "", 300, time.Duration(0)
+	if b.kind == "now-playing" || b.kind == "recent" || b.kind == "pill" && mode == "now" {
+		maxAge, ttl = 30, 15*time.Second
+		if np, err := s.st.NowPlaying(ctx, u.ID); err == nil && np != nil {
+			key = fmt.Sprintf("np:%d:%d:%s", np.StartedAt, np.TrackID, np.Track)
+		}
 	}
+	s.serveBadge(w, r, u, b, key, maxAge, ttl, render)
+}
 
-	var exp int64
-	if isLive {
-		exp = now.Unix() + 15
+type badgeSpec struct {
+	kind, ext string
+	theme     badgeTheme
+	width     int
+}
+
+// parseBadge reads "kind.ext" from the path and the common options.
+func parseBadge(r *http.Request) (badgeSpec, bool) {
+	kind, ext, ok := strings.Cut(strings.ToLower(r.PathValue("spec")), ".")
+	if ext == "jpeg" {
+		ext = "jpg"
 	}
+	if !ok || kind == "" || ext != "svg" && ext != "png" && !(ext == "jpg" && kind == "collage") {
+		return badgeSpec{}, false
+	}
+	return badgeSpec{kind, ext, themeFromRequest(r), min(max(int(qInt(r, "width", 440)), 300), 640)}, true
+}
+
+// serveBadge renders a badge unless the cache has it. key tells apart live
+// states that the request and the store version don't show.
+func (s *Server) serveBadge(w http.ResponseWriter, r *http.Request, u *store.User, b badgeSpec, key string, maxAge int, ttl time.Duration, render func() ([]byte, error)) {
+	ver, now := s.st.Version(), time.Now()
+	day := now.In(s.st.UserLocation(u.ID)).Format(time.DateOnly)
+	key = fmt.Sprintf("%d:%s.%s?%s@%s|%s", u.ID, b.kind, b.ext, r.URL.RawQuery, day, key)
 	s.badgeMu.Lock()
-	if len(s.badgeCache) > 256 {
-		s.badgeCache = map[string]cachedBadge{}
-	}
-	s.badgeCache[cacheKey] = cachedBadge{ver: ver, exp: exp, body: body}
+	cb, ok := s.badgeCache[key]
 	s.badgeMu.Unlock()
-
-	writeBadgeResponse(w, ext, maxAge, body)
+	if !ok || cb.ver != ver || cb.exp != 0 && now.Unix() >= cb.exp {
+		body, err := render()
+		if err != nil {
+			serverError(w, err)
+			return
+		}
+		cb = cachedBadge{ver: ver, body: body}
+		if ttl > 0 {
+			cb.exp = now.Add(ttl).Unix()
+		}
+		s.badgeMu.Lock()
+		if len(s.badgeCache) > 256 {
+			s.badgeCache = map[string]cachedBadge{}
+		}
+		s.badgeCache[key] = cb
+		s.badgeMu.Unlock()
+	}
+	writeBadgeResponse(w, b.ext, maxAge, cb.body)
 }
 
 func writeBadgeResponse(w http.ResponseWriter, ext string, maxAge int, body []byte) {
@@ -399,14 +373,19 @@ func (s *Server) loadThumb(kind string, id int64, name string, size int) image.I
 	return placeholderImage(kind, id, name, size)
 }
 
-func resizeSquare(src image.Image, size int) *image.RGBA {
+func resizeSquare(src image.Image, size int) *image.RGBA { return resizeCover(src, size, size) }
+
+// resizeCover scales the largest centred part of src with the shape of w×h.
+func resizeCover(src image.Image, w, h int) *image.RGBA {
 	b := src.Bounds()
-	w, h := b.Dx(), b.Dy()
-	side := min(w, h)
-	sx := b.Min.X + (w-side)/2
-	sy := b.Min.Y + (h-side)/2
-	crop := image.Rect(sx, sy, sx+side, sy+side)
-	dst := image.NewRGBA(image.Rect(0, 0, size, size))
+	cw, ch := b.Dx(), b.Dy()
+	if cw*h > ch*w {
+		cw = max(1, ch*w/h)
+	} else {
+		ch = max(1, cw*h/w)
+	}
+	crop := image.Rect(0, 0, cw, ch).Add(b.Min).Add(image.Pt((b.Dx()-cw)/2, (b.Dy()-ch)/2))
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
 	xdraw.BiLinear.Scale(dst, dst.Bounds(), src, crop, draw.Src, nil)
 	return dst
 }
@@ -445,20 +424,24 @@ func hslToNRGBA(h, s, l float64) color.NRGBA {
 }
 
 func placeholderImage(kind string, id int64, name string, size int) *image.RGBA {
+	return placeholderArt(kind, id, name, size, size)
+}
+
+func placeholderArt(kind string, id int64, name string, w, h int) *image.RGBA {
 	hue := placeholderHue(kind, id, name)
 	bg := hslToNRGBA(hue, 0.16, 0.24)
 	fg := hslToNRGBA(hue, 0.10, 0.72)
-	dst := image.NewRGBA(image.Rect(0, 0, size, size))
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
 	fillRect(dst, dst.Bounds(), bg)
 	in := initials(name)
-	face := badgeFace(true, math.Max(10, float64(size)*0.32))
+	face := badgeFace(true, math.Max(10, float64(w)*0.32))
 	if face != nil {
 		defer face.Close()
 		tw := measureText(face, in)
 		m := face.Metrics()
 		asc := m.Ascent.Ceil()
-		x := (size - tw) / 2
-		y := (size+asc)/2 - 2
+		x := (w - tw) / 2
+		y := (h+asc)/2 - 2
 		drawTextRaw(dst, face, x, y, in, fg)
 	}
 	return dst
@@ -576,7 +559,7 @@ func fillCircle(dst *image.RGBA, cx, cy, r float64, c color.NRGBA) {
 }
 
 func drawThumbClipped(dst *image.RGBA, rect image.Rectangle, radius float64, src image.Image) {
-	scaled := resizeSquare(src, rect.Dx())
+	scaled := resizeCover(src, rect.Dx(), rect.Dy())
 	clamped := rect.Intersect(dst.Bounds())
 	for y := clamped.Min.Y; y < clamped.Max.Y; y++ {
 		for x := clamped.Min.X; x < clamped.Max.X; x++ {
@@ -733,6 +716,7 @@ type npBadgeData struct {
 	ArtID   int64
 	ArtName string
 	User    string
+	Art     image.Image // its width sets the text offset
 }
 
 func (s *Server) getNPBadgeData(ctx context.Context, u *store.User) npBadgeData {
@@ -767,9 +751,13 @@ func (s *Server) getNPBadgeData(ctx context.Context, u *store.User) npBadgeData 
 
 func (s *Server) renderNowPlayingBadge(ctx context.Context, u *store.User, ext string, t badgeTheme, w int) ([]byte, error) {
 	d := s.getNPBadgeData(ctx, u)
+	d.Art = s.loadThumb(d.ArtKind, d.ArtID, d.ArtName, 72)
+	return drawPlayingBadge(d, ext, t, w)
+}
+
+func drawPlayingBadge(d npBadgeData, ext string, t badgeTheme, w int) ([]byte, error) {
 	h := 104
-	artSize := 72
-	thumb := s.loadThumb(d.ArtKind, d.ArtID, d.ArtName, artSize)
+	artW, artH := d.Art.Bounds().Dx(), d.Art.Bounds().Dy()
 
 	fBold15 := badgeFace(true, 15)
 	fReg13 := badgeFace(false, 13)
@@ -780,7 +768,7 @@ func (s *Server) renderNowPlayingBadge(ctx context.Context, u *store.User, ext s
 	defer fReg11.Close()
 	defer fBold10.Close()
 
-	tx := 16 + artSize + 14
+	tx := 16 + artW + 14
 	userLabel := "@" + d.User
 	userW := measureText(fReg11, userLabel)
 	statusMaxW := w - tx - 16 - userW - 12
@@ -800,8 +788,8 @@ func (s *Server) renderNowPlayingBadge(ctx context.Context, u *store.User, ext s
 	if ext == "svg" {
 		var b strings.Builder
 		b.WriteString(svgCardShell(w, h, t))
-		b.WriteString(`<defs><clipPath id="art"><rect x="16" y="16" width="72" height="72" rx="7"/></clipPath></defs>`)
-		fmt.Fprintf(&b, `<image x="16" y="16" width="72" height="72" clip-path="url(#art)" preserveAspectRatio="xMidYMid slice" href="%s"/>`, thumbDataURI(thumb))
+		fmt.Fprintf(&b, `<defs><clipPath id="art"><rect x="16" y="16" width="%d" height="%d" rx="7"/></clipPath></defs>`, artW, artH)
+		fmt.Fprintf(&b, `<image x="16" y="16" width="%d" height="%d" clip-path="url(#art)" preserveAspectRatio="xMidYMid slice" href="%s"/>`, artW, artH, thumbDataURI(d.Art))
 		fmt.Fprintf(&b, `<circle cx="%d" cy="29" r="3.5" fill="%s"/>`, tx+4, hexRGBA(statusCol))
 		fmt.Fprintf(&b, `<text x="%d" y="33" font-family="%s" font-size="10" font-weight="700" letter-spacing="0.6" fill="%s">%s</text>`,
 			tx+14, svgFontFamily, hexRGBA(statusCol), html.EscapeString(truncateText(fBold10, d.Status, statusMaxW)))
@@ -816,7 +804,7 @@ func (s *Server) renderNowPlayingBadge(ctx context.Context, u *store.User, ext s
 	}
 
 	im := pngCardCanvas(w, h, t)
-	drawThumbClipped(im, image.Rect(16, 16, 16+artSize, 16+artSize), 7, thumb)
+	drawThumbClipped(im, image.Rect(16, 16, 16+artW, 16+artH), 7, d.Art)
 	fillCircle(im, float64(tx+4), 29, 3.5, statusCol)
 	drawText(im, fBold10, tx+14, 33, d.Status, statusCol, statusMaxW)
 	drawTextRight(im, fReg11, w-16, 33, userLabel, t.Text3)
@@ -835,6 +823,7 @@ type recentRow struct {
 	ArtKind string
 	ArtID   int64
 	ArtName string
+	Art     image.Image
 }
 
 func (s *Server) renderRecentBadge(ctx context.Context, u *store.User, ext string, t badgeTheme, w, limit int) ([]byte, error) {
@@ -862,7 +851,13 @@ func (s *Server) renderRecentBadge(ctx context.Context, u *store.User, ext strin
 			}
 		}
 	}
+	for i, rr := range rows {
+		rows[i].Art = s.loadThumb(rr.ArtKind, rr.ArtID, rr.ArtName, 32)
+	}
+	return drawRecentBadge("Recent tracks", "No recent listens", rows, u, ext, t, w)
+}
 
+func drawRecentBadge(heading, none string, rows []recentRow, u *store.User, ext string, t badgeTheme, w int) ([]byte, error) {
 	rowH := 42
 	headH := 42
 	h := headH + max(1, len(rows))*rowH + 10
@@ -891,16 +886,15 @@ func (s *Server) renderRecentBadge(ctx context.Context, u *store.User, ext strin
 			fmt.Fprintf(&b, `<clipPath id="r%d"><rect x="16" y="%d" width="32" height="32" rx="5"/></clipPath>`, i, y)
 		}
 		b.WriteString(`</defs>`)
-		fmt.Fprintf(&b, `<text x="16" y="27" font-family="%s" font-size="13" font-weight="700" fill="%s">Recent tracks</text>`, svgFontFamily, hexRGBA(headingCol))
+		fmt.Fprintf(&b, `<text x="16" y="27" font-family="%s" font-size="13" font-weight="700" fill="%s">%s</text>`, svgFontFamily, hexRGBA(headingCol), heading)
 		fmt.Fprintf(&b, `<text x="%d" y="27" text-anchor="end" font-family="%s" font-size="11" fill="%s">%s</text>`, w-16, svgFontFamily, t.text3Hex(), html.EscapeString(userLabel))
 		fmt.Fprintf(&b, `<line x1="16" y1="%d" x2="%d" y2="%d" stroke="%s" stroke-opacity="%s"/>`, headH-1, w-16, headH-1, t.borderHex(), map[bool]string{true: "0.25", false: "1"}[t.Transparent])
 		if len(rows) == 0 {
-			fmt.Fprintf(&b, `<text x="%d" y="%d" text-anchor="middle" font-family="%s" font-size="12" fill="%s">No recent listens</text>`, w/2, headH+26, svgFontFamily, t.text3Hex())
+			fmt.Fprintf(&b, `<text x="%d" y="%d" text-anchor="middle" font-family="%s" font-size="12" fill="%s">%s</text>`, w/2, headH+26, svgFontFamily, t.text3Hex(), none)
 		}
 		for i, rr := range rows {
 			y := headH + i*rowH
-			thumb := s.loadThumb(rr.ArtKind, rr.ArtID, rr.ArtName, 32)
-			fmt.Fprintf(&b, `<image x="16" y="%d" width="32" height="32" clip-path="url(#r%d)" preserveAspectRatio="xMidYMid slice" href="%s"/>`, y+5, i, thumbDataURI(thumb))
+			fmt.Fprintf(&b, `<image x="16" y="%d" width="32" height="32" clip-path="url(#r%d)" preserveAspectRatio="xMidYMid slice" href="%s"/>`, y+5, i, thumbDataURI(rr.Art))
 			tw := measureText(fReg11, rr.Time)
 			maxW := w - tx - 16 - tw - 12
 			timeCol := t.text3Hex()
@@ -919,17 +913,16 @@ func (s *Server) renderRecentBadge(ctx context.Context, u *store.User, ext strin
 	}
 
 	im := pngCardCanvas(w, h, t)
-	drawText(im, fHead, 16, 27, "Recent tracks", headingCol, w-120)
+	drawText(im, fHead, 16, 27, heading, headingCol, w-120)
 	drawTextRight(im, fReg11, w-16, 27, userLabel, t.Text3)
 	fillRect(im, image.Rect(16, headH-1, w-16, headH), t.BorderCol)
 	if len(rows) == 0 {
-		tw := measureText(fReg11, "No recent listens")
-		drawTextRaw(im, fReg11, (w-tw)/2, headH+26, "No recent listens", t.Text3)
+		tw := measureText(fReg11, none)
+		drawTextRaw(im, fReg11, (w-tw)/2, headH+26, none, t.Text3)
 	}
 	for i, rr := range rows {
 		y := headH + i*rowH
-		thumb := s.loadThumb(rr.ArtKind, rr.ArtID, rr.ArtName, 32)
-		drawThumbClipped(im, image.Rect(16, y+5, 48, y+37), 5, thumb)
+		drawThumbClipped(im, image.Rect(16, y+5, 48, y+37), 5, rr.Art)
 		tw := measureText(fReg11, rr.Time)
 		maxW := w - tx - 16 - tw - 12
 		drawText(im, fBold13, tx, y+19, rr.Track, t.Text, maxW)
@@ -945,6 +938,12 @@ func (s *Server) renderRecentBadge(ctx context.Context, u *store.User, ext strin
 
 // ---- 3. Top Artists / Albums / Tracks -------------------------------------
 
+type topRow struct {
+	Label string
+	Plays int64
+	Art   image.Image
+}
+
 func (s *Server) renderTopBadge(ctx context.Context, u *store.User, ext string, t badgeTheme, w int, topKind, period string, limit int) ([]byte, error) {
 	rg, err := s.st.ParseRange(u.ID, period, "", "", "")
 	if err != nil {
@@ -954,7 +953,23 @@ func (s *Server) renderTopBadge(ctx context.Context, u *store.User, ext string, 
 	if err != nil {
 		return nil, err
 	}
-	items := tl.Items
+	rows := make([]topRow, len(tl.Items))
+	for i, it := range tl.Items {
+		label := it.Name
+		if topKind != "artists" && it.Artist != "" {
+			label += " — " + it.Artist
+		}
+		artKind, artID, artName := topItemArt(topKind, it)
+		rows[i] = topRow{label, it.Plays, s.loadThumb(artKind, artID, artName, 30)}
+	}
+	rad := 5
+	if topKind == "artists" {
+		rad = 15
+	}
+	return drawTopBadge(fmt.Sprintf("Top %s · %s", topKind, rg.Label), "No listens in this period", rows, rad, u, ext, t, w)
+}
+
+func drawTopBadge(title, none string, items []topRow, rad int, u *store.User, ext string, t badgeTheme, w int) ([]byte, error) {
 	var maxPlays int64 = 1
 	if len(items) > 0 && items[0].Plays > 0 {
 		maxPlays = items[0].Plays
@@ -971,9 +986,7 @@ func (s *Server) renderTopBadge(ctx context.Context, u *store.User, ext string, 
 	defer fBold13.Close()
 	defer fReg11.Close()
 
-	title := fmt.Sprintf("Top %s · %s", topKind, rg.Label)
 	userLabel := "@" + u.Username
-	isArtist := topKind == "artists"
 	artX := 38
 	tx := artX + 30 + 10
 	barW := w - tx - 16
@@ -982,10 +995,6 @@ func (s *Server) renderTopBadge(ctx context.Context, u *store.User, ext string, 
 		var b strings.Builder
 		b.WriteString(svgCardShell(w, h, t))
 		b.WriteString(`<defs>`)
-		rad := 5
-		if isArtist {
-			rad = 15
-		}
 		for i := range items {
 			y := headH + i*rowH + 6
 			fmt.Fprintf(&b, `<clipPath id="t%d"><rect x="%d" y="%d" width="30" height="30" rx="%d"/></clipPath>`, i, artX, y, rad)
@@ -998,25 +1007,19 @@ func (s *Server) renderTopBadge(ctx context.Context, u *store.User, ext string, 
 			w-16, svgFontFamily, t.text3Hex(), html.EscapeString(userLabel))
 		fmt.Fprintf(&b, `<line x1="16" y1="%d" x2="%d" y2="%d" stroke="%s" stroke-opacity="%s"/>`, headH-1, w-16, headH-1, t.borderHex(), map[bool]string{true: "0.25", false: "1"}[t.Transparent])
 		if len(items) == 0 {
-			fmt.Fprintf(&b, `<text x="%d" y="%d" text-anchor="middle" font-family="%s" font-size="12" fill="%s">No listens in this period</text>`, w/2, headH+26, svgFontFamily, t.text3Hex())
+			fmt.Fprintf(&b, `<text x="%d" y="%d" text-anchor="middle" font-family="%s" font-size="12" fill="%s">%s</text>`, w/2, headH+26, svgFontFamily, t.text3Hex(), none)
 		}
 		for i, it := range items {
 			y := headH + i*rowH
-			artKind, artID, artName := topItemArt(topKind, it)
-			thumb := s.loadThumb(artKind, artID, artName, 30)
 			fmt.Fprintf(&b, `<text x="24" y="%d" text-anchor="middle" font-family="%s" font-size="11" font-weight="700" fill="%s">%d</text>`,
-				y+25, svgFontFamily, t.text3Hex(), it.Rank)
+				y+25, svgFontFamily, t.text3Hex(), i+1)
 			fmt.Fprintf(&b, `<image x="%d" y="%d" width="30" height="30" clip-path="url(#t%d)" preserveAspectRatio="xMidYMid slice" href="%s"/>`,
-				artX, y+6, i, thumbDataURI(thumb))
+				artX, y+6, i, thumbDataURI(it.Art))
 			playsStr := fmtIntComma(it.Plays)
 			pw := measureText(fReg11, playsStr)
 			maxW := w - tx - 16 - pw - 10
-			label := it.Name
-			if !isArtist && it.Artist != "" {
-				label = it.Name + " — " + it.Artist
-			}
 			fmt.Fprintf(&b, `<text x="%d" y="%d" font-family="%s" font-size="13" font-weight="600" fill="%s">%s</text>`,
-				tx, y+21, svgFontFamily, t.textHex(), html.EscapeString(truncateText(fBold13, label, maxW)))
+				tx, y+21, svgFontFamily, t.textHex(), html.EscapeString(truncateText(fBold13, it.Label, maxW)))
 			fmt.Fprintf(&b, `<text x="%d" y="%d" text-anchor="end" font-family="%s" font-size="11" fill="%s">%s</text>`,
 				w-16, y+21, svgFontFamily, t.text2Hex(), html.EscapeString(playsStr))
 			fillW := max(4, int(math.Round(float64(barW)*float64(it.Plays)/float64(maxPlays))))
@@ -1033,29 +1036,19 @@ func (s *Server) renderTopBadge(ctx context.Context, u *store.User, ext string, 
 	drawTextRight(im, fReg11, w-16, 28, userLabel, t.Text3)
 	fillRect(im, image.Rect(16, headH-1, w-16, headH), t.BorderCol)
 	if len(items) == 0 {
-		tw := measureText(fReg11, "No listens in this period")
-		drawTextRaw(im, fReg11, (w-tw)/2, headH+26, "No listens in this period", t.Text3)
-	}
-	rad := 5.0
-	if isArtist {
-		rad = 15.0
+		tw := measureText(fReg11, none)
+		drawTextRaw(im, fReg11, (w-tw)/2, headH+26, none, t.Text3)
 	}
 	for i, it := range items {
 		y := headH + i*rowH
-		rankStr := strconv.Itoa(it.Rank)
+		rankStr := strconv.Itoa(i + 1)
 		rw := measureText(fReg11, rankStr)
 		drawTextRaw(im, fReg11, 24-rw/2, y+25, rankStr, t.Text3)
-		artKind, artID, artName := topItemArt(topKind, it)
-		thumb := s.loadThumb(artKind, artID, artName, 30)
-		drawThumbClipped(im, image.Rect(artX, y+6, artX+30, y+36), rad, thumb)
+		drawThumbClipped(im, image.Rect(artX, y+6, artX+30, y+36), float64(rad), it.Art)
 		playsStr := fmtIntComma(it.Plays)
 		pw := measureText(fReg11, playsStr)
 		maxW := w - tx - 16 - pw - 10
-		label := it.Name
-		if !isArtist && it.Artist != "" {
-			label = it.Name + " — " + it.Artist
-		}
-		drawText(im, fBold13, tx, y+21, label, t.Text, maxW)
+		drawText(im, fBold13, tx, y+21, it.Label, t.Text, maxW)
 		drawTextRight(im, fReg11, w-16, y+21, playsStr, t.Text2)
 		fillW := max(4, int(math.Round(float64(barW)*float64(it.Plays)/float64(maxPlays))))
 		fillRoundedRect(im, image.Rect(tx, y+30, tx+barW, y+34), 2, t.Surface2)
@@ -1080,6 +1073,8 @@ func topItemArt(kind string, it store.TopItem) (string, int64, string) {
 
 // ---- 4. Stats Summary Card -------------------------------------------------
 
+type badgeCell struct{ k, v string }
+
 func (s *Server) renderStatsBadge(ctx context.Context, u *store.User, ext string, t badgeTheme, w int, period string) ([]byte, error) {
 	rg, err := s.st.ParseRange(u.ID, period, "", "", "")
 	if err != nil {
@@ -1091,6 +1086,20 @@ func (s *Server) renderStatsBadge(ctx context.Context, u *store.User, ext string
 	}
 	topA, _ := s.st.Top(ctx, u.ID, "artists", rg, 1, 0)
 
+	cells := []badgeCell{
+		{"Scrobbles", fmtIntComma(ov.Current.Listens)},
+		{"Listening time", fmtDurShort(ov.Current.Seconds)},
+		{"Artists", fmtIntComma(ov.Current.Artists)},
+		{"Albums", fmtIntComma(ov.Current.Albums)},
+	}
+	footer := "musicdiary"
+	if topA != nil && len(topA.Items) > 0 {
+		footer = fmt.Sprintf("Top artist: %s (%s)", topA.Items[0].Name, fmtPlays(topA.Items[0].Plays))
+	}
+	return drawStatsBadge(rg.Label, cells, footer, u, ext, t, w)
+}
+
+func drawStatsBadge(period string, cells []badgeCell, footer string, u *store.User, ext string, t badgeTheme, w int) ([]byte, error) {
 	h := 148
 	fBold15 := badgeFace(true, 15)
 	fBold18 := badgeFace(true, 18)
@@ -1101,24 +1110,13 @@ func (s *Server) renderStatsBadge(ctx context.Context, u *store.User, ext string
 	defer fReg11.Close()
 	defer fBold11.Close()
 
-	cells := []struct{ k, v string }{
-		{"Scrobbles", fmtIntComma(ov.Current.Listens)},
-		{"Listening time", fmtDurShort(ov.Current.Seconds)},
-		{"Artists", fmtIntComma(ov.Current.Artists)},
-		{"Albums", fmtIntComma(ov.Current.Albums)},
-	}
-	footer := "musicdiary"
-	if topA != nil && len(topA.Items) > 0 {
-		footer = fmt.Sprintf("Top artist: %s (%s)", topA.Items[0].Name, fmtPlays(topA.Items[0].Plays))
-	}
-
 	colW := (w - 32 - 24) / 4
 
 	if ext == "svg" {
 		var b strings.Builder
 		b.WriteString(svgCardShell(w, h, t))
 		fmt.Fprintf(&b, `<text x="16" y="28" font-family="%s" font-size="14" font-weight="700" fill="%s">@%s</text>`, svgFontFamily, t.textHex(), html.EscapeString(u.Username))
-		fmt.Fprintf(&b, `<text x="%d" y="28" text-anchor="end" font-family="%s" font-size="11" font-weight="600" fill="%s">%s</text>`, w-16, svgFontFamily, t.accentHex(), html.EscapeString(rg.Label))
+		fmt.Fprintf(&b, `<text x="%d" y="28" text-anchor="end" font-family="%s" font-size="11" font-weight="600" fill="%s">%s</text>`, w-16, svgFontFamily, t.accentHex(), html.EscapeString(period))
 		for i, c := range cells {
 			x := 16 + i*(colW+8)
 			fmt.Fprintf(&b, `<rect x="%d" y="42" width="%d" height="62" rx="7" fill="%s"/>`, x, colW, t.surfHex())
@@ -1139,7 +1137,7 @@ func (s *Server) renderStatsBadge(ctx context.Context, u *store.User, ext string
 
 	im := pngCardCanvas(w, h, t)
 	drawText(im, fBold15, 16, 28, "@"+u.Username, t.Text, w-150)
-	drawTextRight(im, fBold11, w-16, 28, rg.Label, t.Accent)
+	drawTextRight(im, fBold11, w-16, 28, period, t.Accent)
 	for i, c := range cells {
 		x := 16 + i*(colW+8)
 		fillRoundedRect(im, image.Rect(x, 42, x+colW, 104), 7, t.Surface)
@@ -1218,7 +1216,10 @@ func (s *Server) renderPillBadge(ctx context.Context, u *store.User, ext string,
 			value = "nothing yet"
 		}
 	}
+	return drawPillBadge(label, value, live, ext, t)
+}
 
+func drawPillBadge(label, value string, live bool, ext string, t badgeTheme) ([]byte, error) {
 	fReg11 := badgeFace(false, 11)
 	fBold11 := badgeFace(true, 11)
 	defer fReg11.Close()
@@ -1293,6 +1294,12 @@ func relativeLuminance(c color.NRGBA) float64 {
 
 // ---- 6. Album Collage (PNG / JPG / SVG) ------------------------------------
 
+type collageTile struct {
+	Name, Sub string
+	Plays     int64
+	Art       func(w, h int) image.Image
+}
+
 func (s *Server) renderCollageBadge(ctx context.Context, u *store.User, ext, period string, cols, rows, cell int, titles, plays bool) ([]byte, error) {
 	rg, err := s.st.ParseRange(u.ID, period, "", "", "")
 	if err != nil {
@@ -1303,8 +1310,16 @@ func (s *Server) renderCollageBadge(ctx context.Context, u *store.User, ext, per
 	if err != nil {
 		return nil, err
 	}
-	items := tl.Items
-	w, h := cols*cell, rows*cell
+	items := make([]collageTile, len(tl.Items))
+	for i, al := range tl.Items {
+		items[i] = collageTile{al.Name, al.Artist, al.Plays, func(w, _ int) image.Image { return s.loadThumb("album", al.ID, al.Name, w) }}
+	}
+	return drawCollage(items, ext, cols, rows, cell, cell, titles, plays)
+}
+
+func drawCollage(items []collageTile, ext string, cols, rows, cell, cellH int, titles, plays bool) ([]byte, error) {
+	count := cols * rows
+	w, h := cols*cell, rows*cellH
 
 	titleSz := math.Max(10, float64(cell)*0.075)
 	subSz := math.Max(9, float64(cell)*0.062)
@@ -1324,13 +1339,13 @@ func (s *Server) renderCollageBadge(ctx context.Context, u *store.User, ext, per
 			if idx >= count {
 				break
 			}
-			cx, cy := (idx%cols)*cell, (idx/cols)*cell
-			thumb := s.loadThumb("album", al.ID, al.Name, cell)
-			fmt.Fprintf(&b, `<image x="%d" y="%d" width="%d" height="%d" preserveAspectRatio="xMidYMid slice" href="%s"/>`, cx, cy, cell, cell, thumbDataURI(thumb))
+			cx, cy := (idx%cols)*cell, (idx/cols)*cellH
+			thumb := al.Art(cell, cellH)
+			fmt.Fprintf(&b, `<image x="%d" y="%d" width="%d" height="%d" preserveAspectRatio="xMidYMid slice" href="%s"/>`, cx, cy, cell, cellH, thumbDataURI(thumb))
 			if titles || plays {
 				gh := int(math.Round(float64(cell) * 0.44))
-				fmt.Fprintf(&b, `<rect x="%d" y="%d" width="%d" height="%d" fill="url(#scrim)"/>`, cx, cy+cell-gh, cell, gh)
-				ty := cy + cell - pad
+				fmt.Fprintf(&b, `<rect x="%d" y="%d" width="%d" height="%d" fill="url(#scrim)"/>`, cx, cy+cellH-gh, cell, gh)
+				ty := cy + cellH - pad
 				maxW := cell - pad*2
 				if plays {
 					fmt.Fprintf(&b, `<text x="%d" y="%d" font-family="%s" font-size="%.1f" fill="rgba(255,255,255,0.78)">%s</text>`,
@@ -1339,8 +1354,10 @@ func (s *Server) renderCollageBadge(ctx context.Context, u *store.User, ext, per
 				}
 				if titles {
 					fmt.Fprintf(&b, `<text x="%d" y="%d" font-family="%s" font-size="%.1f" fill="rgba(255,255,255,0.85)">%s</text>`,
-						cx+pad, ty, svgFontFamily, subSz, html.EscapeString(truncateText(fSub, al.Artist, maxW)))
-					ty -= int(math.Ceil(subSz)) + 3
+						cx+pad, ty, svgFontFamily, subSz, html.EscapeString(truncateText(fSub, al.Sub, maxW)))
+					if al.Sub != "" {
+						ty -= int(math.Ceil(subSz)) + 3
+					}
 					fmt.Fprintf(&b, `<text x="%d" y="%d" font-family="%s" font-size="%.1f" font-weight="700" fill="#ffffff">%s</text>`,
 						cx+pad, ty, svgFontFamily, titleSz, html.EscapeString(truncateText(fTitle, al.Name, maxW)))
 				}
@@ -1357,28 +1374,30 @@ func (s *Server) renderCollageBadge(ctx context.Context, u *store.User, ext, per
 		if idx >= count {
 			break
 		}
-		cx, cy := (idx%cols)*cell, (idx/cols)*cell
-		thumb := s.loadThumb("album", al.ID, al.Name, cell)
-		draw.Draw(im, image.Rect(cx, cy, cx+cell, cy+cell), thumb, image.Point{}, draw.Src)
+		cx, cy := (idx%cols)*cell, (idx/cols)*cellH
+		thumb := al.Art(cell, cellH)
+		draw.Draw(im, image.Rect(cx, cy, cx+cell, cy+cellH), thumb, image.Point{}, draw.Src)
 		if titles || plays {
 			gh := int(math.Round(float64(cell) * 0.44))
 			for dy := 0; dy < gh; dy++ {
 				alpha := uint8(math.Round(210 * float64(dy) / float64(max(1, gh-1))))
 				sc := color.NRGBA{0, 0, 0, alpha}
-				y := cy + cell - gh + dy
+				y := cy + cellH - gh + dy
 				for x := cx; x < cx+cell; x++ {
 					blendPixel(im, x, y, sc)
 				}
 			}
-			ty := cy + cell - pad
+			ty := cy + cellH - pad
 			maxW := cell - pad*2
 			if plays {
 				drawText(im, fSub, cx+pad, ty, fmtPlays(al.Plays), color.NRGBA{255, 255, 255, 200}, maxW)
 				ty -= int(math.Ceil(subSz)) + 3
 			}
 			if titles {
-				drawText(im, fSub, cx+pad, ty, al.Artist, color.NRGBA{255, 255, 255, 220}, maxW)
-				ty -= int(math.Ceil(subSz)) + 3
+				drawText(im, fSub, cx+pad, ty, al.Sub, color.NRGBA{255, 255, 255, 220}, maxW)
+				if al.Sub != "" {
+					ty -= int(math.Ceil(subSz)) + 3
+				}
 				drawText(im, fTitle, cx+pad, ty, al.Name, color.NRGBA{255, 255, 255, 255}, maxW)
 			}
 		}

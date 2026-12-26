@@ -50,14 +50,12 @@ func (v *Module) PublicUser(name string) *store.User {
 	return u
 }
 
-// Build a separate catalogue so merging aliases can't add information from
-// private lists, tracking or resume points to an incomplete watch record.
 func (v *Module) sharedHistory(r *http.Request) (int64, *catalog, error) {
 	u := v.PublicUser(r.PathValue("user"))
 	if u == nil {
 		return 0, nil, sql.ErrNoRows
 	}
-	c, err := v.sharedCache.load(r.Context(), v.st.DB(), v.st, u.ID, historySQL, u.ID)
+	c, err := v.shared(r.Context(), u.ID)
 	return u.ID, c, err
 }
 

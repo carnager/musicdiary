@@ -115,7 +115,7 @@ func TestVideoOnlyPublicPoster(t *testing.T) {
 	}
 	diaryRequest(t, s, "GET", page+"/poster/cover.jpg", "", "", 404)
 	diaryRequest(t, s, "GET", "/api/video/poster/cover.jpg", "", "", 401)
-	music, err := New(st, s.enr, s.imp, s.rel, s.static, "", s.tmpDir, "music")
+	music, err := New(st, s.enr, s.imp, s.rel, s.bak, s.static, "", s.tmpDir, "music")
 	if err != nil {
 		t.Fatal(err)
 	}

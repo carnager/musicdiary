@@ -1,6 +1,7 @@
 package video
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -19,11 +20,11 @@ type watching struct {
 	Progress *float64 `json:"progress,omitempty"`
 }
 
-func (v *Module) currentWatch(r *http.Request, uid int64, public bool) (*watching, string, error) {
+func (v *Module) currentWatch(ctx context.Context, uid int64, public bool) (*watching, string, error) {
 	var id, updated int64
 	var data []byte
 	var progress float64
-	err := v.st.DB().QueryRowContext(r.Context(), `SELECT p.id,p.updated_at,p.media,p.progress
+	err := v.st.DB().QueryRowContext(ctx, `SELECT p.id,p.updated_at,p.media,p.progress
  FROM video_watching w JOIN video_progress p ON p.id=w.progress_id AND p.user_id=w.user_id
  WHERE w.user_id=? AND (?=0 OR EXISTS (SELECT 1 FROM video_public_live WHERE user_id=w.user_id))`,
 		uid, public).Scan(&id, &updated, &data, &progress)
@@ -58,7 +59,7 @@ func (v *Module) currentWatch(r *http.Request, uid int64, public bool) (*watchin
 	// Only use playback metadata and cached provider responses for visitors.
 	provider := v.provider(uid)
 	provider.cacheOnly = true
-	d, err := provider.resolve(r.Context(), "", media)
+	d, err := provider.resolve(ctx, "", media)
 	if err != nil {
 		return out, "", nil
 	}
@@ -76,7 +77,7 @@ func (v *Module) currentWatch(r *http.Request, uid int64, public bool) (*watchin
 }
 
 func (v *Module) nowWatching(w http.ResponseWriter, r *http.Request, uid int64) {
-	item, _, err := v.currentWatch(r, uid, false)
+	item, _, err := v.currentWatch(r.Context(), uid, false)
 	if err != nil {
 		problem(w, err)
 		return
@@ -90,7 +91,7 @@ func (v *Module) publicWatching(w http.ResponseWriter, r *http.Request) {
 		problem(w, sql.ErrNoRows)
 		return
 	}
-	item, file, err := v.currentWatch(r, u.ID, true)
+	item, file, err := v.currentWatch(r.Context(), u.ID, true)
 	if err != nil {
 		problem(w, err)
 		return

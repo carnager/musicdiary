@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"musicdiary/internal/backup"
 	"musicdiary/internal/enrich"
 	"musicdiary/internal/importer"
 	"musicdiary/internal/relay"
@@ -53,6 +54,7 @@ Usage:
   musicdiary [flags] tokens                         list API tokens
   musicdiary [flags] password <pw>                  set a user's web password ("" disables in single-user mode)
   musicdiary [flags] import <file>                  import a ListenBrainz/Last.fm export file
+  musicdiary [flags] backup                         write a database backup
   musicdiary [flags] user list                      list all users
   musicdiary [flags] user add <name> <pw> [--admin] create a new user
   musicdiary [flags] user delete <name>             delete a user and their listens
@@ -62,7 +64,7 @@ Flags:
 `, version)
 	flag.PrintDefaults()
 	fmt.Fprint(os.Stderr, `
-Environment: MD_LISTEN, MD_DATA, MD_MODULES, MD_TZ, MD_USER, MD_LASTFM_KEY, MD_FANART_KEY, MD_TMDB_TOKEN
+Environment: MD_LISTEN, MD_DATA, MD_BACKUPS, MD_MODULES, MD_TZ, MD_USER, MD_LASTFM_KEY, MD_FANART_KEY, MD_TMDB_TOKEN
 `)
 }
 
@@ -85,6 +87,7 @@ func main() {
 	modules := flag.String("modules", env("MD_MODULES", "music"), "enabled diary modules (music,video)")
 	listen := flag.String("listen", env("MD_LISTEN", ":8420"), "listen address")
 	dataDir := flag.String("data", env("MD_DATA", defaultDataDir()), "data directory (database and image cache)")
+	backups := flag.String("backups", env("MD_BACKUPS", ""), "directory for database backups (default: backups in the data directory)")
 	tz := flag.String("tz", env("MD_TZ", ""), "default time zone for statistics (default: system)")
 	cliUser := flag.String("user", "", "username for CLI commands (default: first admin user)")
 	flag.Usage = usage
@@ -92,6 +95,9 @@ func main() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
 	log.SetPrefix("musicdiary: ")
 
+	if *backups == "" {
+		*backups = filepath.Join(*dataDir, "backups")
+	}
 	if err := os.MkdirAll(*dataDir, 0o750); err != nil {
 		log.Fatal(err)
 	}
@@ -135,7 +141,13 @@ func main() {
 	}
 	switch cmd {
 	case "serve":
-		serve(st, *listen, *dataDir, *modules)
+		serve(st, *listen, *dataDir, *backups, *modules)
+	case "backup":
+		f, err := backup.New(st, *backups).Create(context.Background())
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(filepath.Join(*backups, f.Name))
 	case "token":
 		u := resolveCLIUser(st, *cliUser)
 		name := "cli"
@@ -258,20 +270,22 @@ func userCLI(st *store.Store, args []string) {
 	}
 }
 
-func serve(st *store.Store, listen, dataDir, modules string) {
+func serve(st *store.Store, listen, dataDir, backupDir, modules string) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	enr := enrich.New(st, filepath.Join(dataDir, "images"))
 	imp := importer.NewManager(st, enr.Wake)
 	rel := relay.New(st)
+	bak := backup.New(st, backupDir)
 
 	static, _ := fs.Sub(web.FS, "static")
-	handler, err := server.New(st, enr, imp, rel, static, version, filepath.Join(dataDir, "tmp"), modules)
+	handler, err := server.New(st, enr, imp, rel, bak, static, version, filepath.Join(dataDir, "tmp"), modules)
 	if err != nil {
 		log.Fatal(err)
 	}
 	handler.StartModuleWorkers(ctx)
+	go bak.Run(ctx)
 	if handler.Enabled("music") {
 		go enr.Run(ctx)
 		go rel.Run(ctx)

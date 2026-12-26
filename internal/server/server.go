@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"musicdiary/internal/backup"
 	"musicdiary/internal/diary"
 	"musicdiary/internal/enrich"
 	"musicdiary/internal/importer"
@@ -33,6 +34,7 @@ type Server struct {
 	enr     *enrich.Enricher
 	imp     *importer.Manager
 	rel     *relay.Relay
+	bak     *backup.Manager
 	static  fs.FS
 	version string
 	tmpDir  string
@@ -61,8 +63,8 @@ type cachedBadge struct {
 	body []byte
 }
 
-func New(st *store.Store, enr *enrich.Enricher, imp *importer.Manager, rel *relay.Relay, static fs.FS, version, tmpDir, modules string) (*Server, error) {
-	s := &Server{st: st, enr: enr, imp: imp, rel: rel, static: static, version: version, tmpDir: tmpDir, mux: http.NewServeMux(), cache: map[string]cached{}, badgeCache: map[string]cachedBadge{}}
+func New(st *store.Store, enr *enrich.Enricher, imp *importer.Manager, rel *relay.Relay, bak *backup.Manager, static fs.FS, version, tmpDir, modules string) (*Server, error) {
+	s := &Server{st: st, enr: enr, imp: imp, rel: rel, bak: bak, static: static, version: version, tmpDir: tmpDir, mux: http.NewServeMux(), cache: map[string]cached{}, badgeCache: map[string]cachedBadge{}}
 	s.routes()
 	if err := s.mount(modules); err != nil {
 		return nil, err
@@ -111,7 +113,7 @@ func (g *gzipWriter) WriteHeader(code int) {
 		g.started = true
 		h := g.Header()
 		ct := h.Get("Content-Type")
-		if code == 204 || code == 304 || h.Get("Content-Encoding") != "" || strings.HasPrefix(ct, "image/") {
+		if code == 204 || code == 304 || h.Get("Content-Encoding") != "" || strings.HasPrefix(ct, "image/") || ct == "application/zip" || ct == "application/gzip" {
 			g.skip = true
 		} else {
 			h.Del("Content-Length")
@@ -332,7 +334,7 @@ func (s *Server) initialBodyClass(r *http.Request) string {
 func (s *Server) assetVersion() string {
 	s.assetOnce.Do(func() {
 		h := fnv.New64a()
-		for _, f := range []string{"app.js", "theme.js", "style.css", "diary.js", "music.js", "video.js", "video-public.js", "video-pages.js", "video-progress.js", "video.css"} {
+		for _, f := range []string{"app.js", "theme.js", "style.css", "entries.js", "diary.js", "reports.js", "music.js", "video.js", "video-reports.js", "video-public.js", "video-pages.js", "video-progress.js", "video.css"} {
 			b, _ := fs.ReadFile(s.static, f)
 			h.Write(b)
 		}

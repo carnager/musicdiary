@@ -3,16 +3,18 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"strings"
 	"time"
 )
 
-// RelayItem is a listen waiting to be forwarded to another server.
+// RelayItem is a listen or edit waiting to be forwarded to another server.
 type RelayItem struct {
 	ID       int64
 	UserID   int64
 	Payload  string
 	Attempts int
+	NextTry  int64
 }
 
 // EnqueueRelay stores listens (ListenBrainz JSON) for the relay worker.
@@ -55,20 +57,7 @@ func (s *Store) DueRelayUsers(ctx context.Context) ([]int64, error) {
 
 // DueRelay returns up to limit queued listens for userID that may be tried now.
 func (s *Store) DueRelay(ctx context.Context, userID int64, limit int) ([]RelayItem, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, user_id, payload, attempts FROM relay_queue WHERE user_id=? AND next_try<=? ORDER BY id LIMIT ?`, userID, time.Now().Unix(), limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []RelayItem
-	for rows.Next() {
-		var it RelayItem
-		if err := rows.Scan(&it.ID, &it.UserID, &it.Payload, &it.Attempts); err != nil {
-			return nil, err
-		}
-		out = append(out, it)
-	}
-	return out, rows.Err()
+	return s.relayItems(ctx, `SELECT id,user_id,payload,attempts,next_try FROM relay_queue WHERE user_id=? AND kind='' AND next_try<=? ORDER BY id LIMIT ?`, userID, time.Now().Unix(), limit)
 }
 
 // RelayDone removes forwarded (or permanently rejected) listens.
@@ -110,10 +99,101 @@ func (s *Store) ClearRelay(ctx context.Context, userID int64) error {
 	})
 }
 
-// ResetRelayBackoff makes every queued listen for userID due immediately.
+// ResetRelayBackoff makes everything that failed for userID due immediately.
+// Listens that wait for a deletion on the target keep waiting.
 func (s *Store) ResetRelayBackoff(ctx context.Context, userID int64) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`UPDATE relay_queue SET next_try=0 WHERE user_id=?`, userID)
+		_, err := tx.Exec(`UPDATE relay_queue SET next_try=0 WHERE user_id=? AND attempts>0`, userID)
 		return err
 	})
+}
+
+// RelayEdit repeats a change of a local listen on the relay target. The target
+// has its own ids, so the listen is found there by its time and names.
+type RelayEdit struct {
+	At     int64  `json:"at"`
+	Artist string `json:"artist"`
+	Track  string `json:"track"`
+	// What it became. All unset: the listen was deleted.
+	NewAt int64           `json:"new_at,omitempty"`
+	Names *RelayEditNames `json:"names,omitempty"`
+	// Progress: the copy on the target, once found, and the listen to submit
+	// after it is gone.
+	MSID   string          `json:"msid,omitempty"`
+	Listen json.RawMessage `json:"listen,omitempty"`
+}
+
+type RelayEditNames struct {
+	Artist string `json:"artist"`
+	Track  string `json:"track"`
+	Album  string `json:"album,omitempty"`
+}
+
+// queueRelayEdit records a changed (or deleted, if now is nil) listen for
+// users who want their relay target to follow.
+func queueRelayEdit(tx *sql.Tx, userID int64, old listenRow, now *listenRow) error {
+	e := RelayEdit{At: old.at, Artist: old.credit, Track: old.title}
+	if now != nil {
+		e.NewAt = now.at
+		if now.credit != old.credit || now.title != old.title || now.record != old.record {
+			e.Names = &RelayEditNames{now.credit, now.title, now.record}
+		}
+	}
+	b, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO relay_queue(user_id,payload,created_at,kind)
+		SELECT id,?,?,'edit' FROM users WHERE id=? AND relay_edits=1 AND relay_enabled=1 AND relay_token!=''`, string(b), time.Now().Unix(), userID)
+	return err
+}
+
+// RelayEdits returns all queued edits for userID in order, due or not.
+func (s *Store) RelayEdits(ctx context.Context, userID int64) ([]RelayItem, error) {
+	return s.relayItems(ctx, `SELECT id,user_id,payload,attempts,next_try FROM relay_queue WHERE user_id=? AND kind='edit' ORDER BY id`, userID)
+}
+
+// SaveRelayEdit stores the progress of an edit.
+func (s *Store) SaveRelayEdit(ctx context.Context, id int64, e RelayEdit) error {
+	b, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE relay_queue SET payload=? WHERE id=?`, string(b), id)
+		return err
+	})
+}
+
+// RelayResubmit turns an edit whose old copy is gone into a listen to submit,
+// not before the given unix time.
+func (s *Store) RelayResubmit(ctx context.Context, id int64, listen []byte, after int64) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE relay_queue SET kind='', payload=?, attempts=0, next_try=? WHERE id=?`, string(listen), after, id)
+		return err
+	})
+}
+
+// RelayListensPending reports whether userID has listens still to be submitted.
+func (s *Store) RelayListensPending(ctx context.Context, userID int64) bool {
+	var one int
+	s.db.QueryRowContext(ctx, `SELECT 1 FROM relay_queue WHERE user_id=? AND kind='' LIMIT 1`, userID).Scan(&one)
+	return one == 1
+}
+
+func (s *Store) relayItems(ctx context.Context, q string, args ...any) ([]RelayItem, error) {
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RelayItem
+	for rows.Next() {
+		var it RelayItem
+		if err := rows.Scan(&it.ID, &it.UserID, &it.Payload, &it.Attempts, &it.NextTry); err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
 }

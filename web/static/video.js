@@ -16,6 +16,9 @@ const videoModule = {
     ['collection', '/video/collection', 'Collection', '<path d="M3 4h7v7H3zM14 4h7v7h-7zM3 15h7v6H3zM14 15h7v6h-7z"/>'],
     ['ratings', '/video/ratings', 'Ratings', '<path d="m12 3 2.9 6 6.6.9-4.8 4.7 1.1 6.4-5.8-3.1L6.2 21l1.1-6.4-4.8-4.7L9 9z"/>'],
     ['stats', '/video/stats', 'Statistics', '<path d="M5 20V10M12 20V4M19 20v-7"/>'],
+    ['reports', '/video/reports', 'Reports', '<rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>'],
+    ['badges', '/video/badges', 'Badges', '<rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="8.5" cy="12" r="2"/><path d="M13 10h5M13 14h3.5"/>'],
+    ['import', '/video/import', 'Import & export', '<path d="M12 4v11m0 0-4-4m4 4 4-4M5 20h14"/>'],
     ['devices', '/video/devices', 'Devices', '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>'],
   ],
   routes: [
@@ -29,9 +32,15 @@ const videoModule = {
     ...['watchlist', 'collection', 'ratings'].map(list =>
       [new RegExp('^/video/' + list + '$'), list, (v, q) => pageVideoList(v, list, q)]),
     [/^\/video\/stats$/, 'stats', (v, q) => pageVideoStats(v, q)],
+    [/^\/video\/reports(?:\/(week|month|year))?$/, 'reports', (v, q, m) => pageVideoReports(v, q, m[1])],
+    [/^\/video\/badges$/, 'badges', (v, q) => pageVideoBadges(v, q)],
     [/^\/video\/search$/, '', (v, q) => pageVideoList(v, 'search', q)],
+    [/^\/video\/import$/, 'import', (v) => pageVideoImport(v)],
     [/^\/video\/devices$/, 'devices', (v) => pageDevices(v)],
   ],
+  search: 'Search movies & TV…',
+  results: '/video/search?q=',
+  find: findVideo,
 };
 
 // Old links used query parameters on the history page.
@@ -65,7 +74,7 @@ function bindVideoFilter(view, q) {
   const update = clear => {
     const params = new URLSearchParams(q);
     const fields = new FormData(form);
-    for (const key of ['q', 'kind', 'sort', 'status']) {
+    for (const key of ['q', 'kind', 'sort', 'status', 'order']) {
       const term = fields.get(key)?.trim();
       if (clear || !term) params.delete(key); else params.set(key, term);
     }
@@ -74,11 +83,6 @@ function bindVideoFilter(view, q) {
   form.onsubmit = e => { e.preventDefault(); update(false); };
   form.onreset = e => { e.preventDefault(); update(true); };
   for (const select of $$('select', form)) select.onchange = () => update(false);
-}
-
-function localWatchTime(at) {
-  const d = new Date(at * 1000);
-  return isoDate(d) + 'T' + d.toTimeString().slice(0, 8);
 }
 
 function listButtons(item, series, tracking) {
@@ -99,32 +103,29 @@ async function pageVideoStats(view, q) {
   if (!params.has('period')) params.set('period', 'all');
   const data = await api('/api/video/stats?' + params);
   const { range, movies, episodes } = data;
-  const most = Math.max(...data.series.map(s => s.count), 1);
   view.innerHTML = html`
     <div class="page-head"><div><h1 class="page-title">Viewing statistics</h1>
       <div class="page-sub">${range.label}</div></div>${periodControl(range, q)}</div>
     <div class="stats diary-stats">
-      ${statCard('Movie plays',fmt(movies.plays))}${statCard('Episode plays',fmt(episodes.plays))}
+      ${statCard('Watch time', watchTime(data), undefined, undefined, 'accent')}${statCard('Movie plays',fmt(movies.plays))}${statCard('Episode plays',fmt(episodes.plays))}
       ${statCard('Series',fmt(data.shows.watched))}${statCard('Rewatches',fmt(data.rewatches))}
       ${statCard('Active days',fmt(data.days))}${statCard('Longest streak',plural(data.longest_streak, 'day'))}
     </div>
+    ${runtimeNote(data.pending, data.untimed)}
     ${data.total_plays ? html`<section class="section card">
       <div class="section-head"><h2>Viewing activity</h2><span class="muted small">${plural(movies.watched,'distinct movie')} · ${plural(episodes.watched,'distinct episode')}</span></div>
-      ${barChart(data.buckets.map(b => ({ ...b, tip: b.label + ' · ' + plural(b.movies, 'movie') + ' · ' + plural(b.episodes, 'episode') })), {
-        unit:'label',noun:'play',link:b => '/video/history?period=' + range.bucket + '&date=' + b.date
-      })}
+      ${activityChart(data.buckets, range.bucket)}
     </section>
     <div class="grid-2 section">
       <section class="card"><div class="section-head"><h2>Most watched series</h2></div>
-        ${data.series.length ? data.series.map((s, i) => html`<a class="series-rank" href="${titleURL(s.ref, true)}">
-          <span class="muted">${i + 1}</span><div>${s.name}<div class="progress"><i style="width:${100*s.count/most}%"></i></div></div><b>${fmt(s.count)}</b></a>`) : empty('No episodes this period')}
+        ${data.series.length ? seriesRanks(data.series) : empty('No episodes this period')}
       </section>
       <section class="card"><div class="section-head"><h2>When you watch</h2></div>
         ${heatmap(data.clock)}<p class="muted small">Watch completions by weekday and hour · ${ME.timezone}</p></section>
     </div>` : empty('No watches in this period')}
     ${ME.tmdb_configured ? videoCredits() : ''}`.s;
   bindPeriod(view, q, {persist:false});
-
+  bindRuntimes(view, data.pending);
 }
 
 function videoLabel(e) {
@@ -192,9 +193,8 @@ function videoFeature(e, label) {
   if (!e) return html`<section class="video-feature welcome">
     <div class="feature-copy">
       <h2>Start your watch history</h2>
-      <p>Log a movie or episode above, bring over your Trakt library, or pair a player to record watches automatically.</p>
-      <div class="row wrap"><button class="primary" id="import-button">Import ZIP or JSON</button>
-        <input hidden type="file" id="watch-import" accept=".zip,.json,application/zip,application/json">
+      <p>Log a movie or episode, bring over your Trakt library, or pair a player to record watches automatically.</p>
+      <div class="row wrap"><a class="btn" href="/video/import">Import history</a>
         <a class="btn" href="/video/devices">Connect a device</a></div>
     </div></section>`;
   return html`<section class="video-feature" ${e.series ? raw('data-series') : ''} data-title-source="${e.source}" data-title-id="${e.id}" ${coverStyle(e.title)}>
@@ -221,24 +221,15 @@ async function pageVideoHome(view) {
   const first = sections.find(([key]) => data[key].length);
   const feature = first && data[first[0]][0];
   view.innerHTML = html`
+    ${passwordNotice()}
     <div class="video-home-head">
       <h1 class="page-title">Movies &amp; TV</h1>
       <button class="primary" data-log>${raw(icons.plus)} Log a watch</button>
     </div>
     <div id="np-slot"></div>
-    ${watchForm()}
     ${videoFeature(feature, first?.[1])}
     ${sections.map(([key, label, link]) => videoShelf(key, label, data[key].filter(e => e !== feature), link))}`.s;
-  const form = $('.watch-form', view);
-  form.classList.add('home-log');
-  const log = $('[data-log]', view);
-  log.setAttribute('aria-expanded', 'false');
-  log.onclick = () => {
-    form.open = !form.open;
-    log.setAttribute('aria-expanded', String(form.open));
-    if (form.open) $('input[name=title]', form).focus();
-  };
-  bindWatches(view);
+  $('[data-log]', view).onclick = () => openVideoForm();
   setupTMDB(view);
 }
 
@@ -266,38 +257,28 @@ function enrichCard(el, d) {
   img.src = src;
 }
 
+const videoForms = { history: 'Log a watch', watchlist: 'Add to watchlist', ratings: 'Rate a title', collection: 'Add to collection' };
 
-function watchForm(list = 'history') {
+function openVideoForm(list = 'history') {
   const history = list === 'history';
-  const labels = { history: 'Log a watch', watchlist: 'Add to watchlist', ratings: 'Rate a title', collection: 'Add to collection' };
-  return html`<details class="watch-form card">
-    <summary>${labels[list]}</summary>
-    <form class="row wrap">
+  const { el, close } = openModal(videoForms[list], html`<form class="log-form">
+    <div class="row wrap log-line">
       <label class="field">Type<select name="kind"><option value="movie">Movie</option>${['ratings','watchlist'].includes(list) ? html`<option value="show">TV show</option>` : ''}<option value="episode">TV episode</option></select></label>
-      <label class="field watch-title"><span>Movie title</span><input type="text" name="title" maxlength="160" required></label>
       <label class="field">Year (optional)<input type="number" name="year" min="1" max="9999"></label>
       <label class="field" hidden>Season<input type="number" name="season" min="0" max="9999" value="1" required disabled></label>
       <label class="field" hidden>Episode<input type="number" name="number" min="1" max="9999" value="1" required disabled></label>
-      ${history ? html`<label class="field">Watched at (local time)<input type="datetime-local" name="date" step="1" required></label>` : ''}
-      ${list === 'ratings' ? html`<label class="field">Rating<select name="rating" required><option value="">Select</option>${Array.from({ length: 10 }, (_, i) => html`<option value="${i+1}">${i+1}/10</option>`)}</select></label>` : ''}
-      ${ME.tmdb_configured ? html`<button type="button" class="ghost" id="tmdb-search">Search TMDB</button>` : ''}
-      <button class="primary">${history ? 'Add watch' : labels[list]}</button>
-      <div id="tmdb-results" class="row wrap" aria-live="polite"></div>
-    </form>
-  </details>`;
-}
-
-function bindWatches(view, list = 'history') {
-  const form = $('.watch-form form', view);
-  $('.watch-form', view).ontoggle = () => {
-    if (form.elements.date && !form.elements.date.value) {
-      const now = new Date();
-      form.elements.date.value = isoDate(now) + 'T' + now.toTimeString().slice(0, 8);
-    }
-  };
+    </div>
+    <div class="row log-title"><label class="field"><span>Movie title</span><input type="text" name="title" maxlength="160" required></label>
+      ${ME.tmdb_configured ? html`<button type="button" class="btn" id="tmdb-search">Search TMDB</button>` : ''}</div>
+    <div id="tmdb-results" class="row wrap" aria-live="polite"></div>
+    ${history ? html`<label class="field">Watched at<input type="datetime-local" name="date" step="1" value="${toField(nowSeconds())}" required></label>` : ''}
+    ${list === 'ratings' ? html`<label class="field">Rating<select name="rating" required><option value="">Select</option>${Array.from({ length: 10 }, (_, i) => html`<option value="${i+1}">${i+1}/10</option>`)}</select></label>` : ''}
+    <div class="row"><button class="primary">${history ? 'Add watch' : videoForms[list]}</button><button type="button" class="ghost" data-close>Cancel</button></div>
+  </form>`);
+  const form = $('form', el);
+  form.elements.title.focus();
   form.elements.kind.onchange = () => {
-    const movie = form.elements.kind.value === 'movie';
-    $('.watch-title span', form).textContent = movie ? 'Movie title' : 'Show title';
+    $('.log-title span', form).textContent = form.elements.kind.value === 'movie' ? 'Movie title' : 'Show title';
     for (const field of [form.elements.season, form.elements.number]) {
       field.disabled = form.elements.kind.value !== 'episode';
       field.parentElement.hidden = field.disabled;
@@ -315,61 +296,74 @@ function bindWatches(view, list = 'history') {
     const btn = $('button.primary', form);
     btn.disabled = true;
     try {
-      if (list !== 'history') {
+      if (history) {
+        const at = fromField(f.get('date'));
+        if (!(at > 0)) throw new Error('Invalid date/time');
+        const body = [{ ...media, watched_at: new Date(at * 1000).toISOString() }];
+        const result = await api('/api/video/history', { method: 'POST', body });
+        toast(result.movies + result.episodes ? 'Watch added' : 'Already in your diary');
+      } else {
         await api('/api/video/library/' + list, { method: 'PUT', body: { ...media, rating: Number(f.get('rating')) } });
         toast('Saved to ' + videoLists[list]);
-        if (view.isConnected) navigate('/video/' + list);
-        return;
       }
-      const body = [{ ...media, watched_at: new Date(f.get('date')).toISOString() }];
-      const result = await api('/api/video/history', { method: 'POST', body });
-      toast(result.movies + result.episodes ? 'Watch added' : 'Already in your diary');
-      if (view.isConnected) navigate('/video/history?period=all');
-    } catch (err) { toast(err.message, true); }
-    finally { btn.disabled = false; }
+      close();
+      refresh();
+    } catch (err) { toast(err.message, true); btn.disabled = false; }
   };
-  if (list !== 'history') return;
-  view.addEventListener('click', async (e) => {
-    const btn = e.target.closest('[data-watch-delete], [data-progress-delete]');
-    if (!btn) return;
-    const position = btn.dataset.progressDelete;
-    if (!confirm(position ? 'Discard this resume point?' : 'Remove this watch from your history?')) return;
+}
+
+document.addEventListener('click', async e => {
+  const btn = e.target.closest('[data-progress-delete]');
+  if (!btn || !confirm('Discard this resume point?')) return;
+  try {
+    await api('/api/video/progress/' + btn.dataset.progressDelete, { method: 'DELETE' });
+    refresh();
+  } catch (err) { toast(err.message, true); }
+});
+
+function pageVideoImport(view) {
+  view.innerHTML = html`<div class="page-head"><div><h1 class="page-title">Import &amp; export</h1>
+      <div class="page-sub">Watches already in the diary are skipped, so running an import twice is harmless.</div></div></div>
+    <div class="card">
+      <div class="src-head"><div class="src-logo file">file</div><div><h3>Trakt export or diary backup</h3>
+        <div class="faint small">History, progress, watchlist, ratings and collection from a ZIP, or watches from JSON</div></div></div>
+      ${dropZone('.zip,.json,application/zip,application/json', 'ZIP or JSON, up to 32 MiB')}
+      <div class="import-result" role="status"></div>
+    </div>
+    ${exportCard('The library ZIP holds everything: history, resume points, watchlist, ratings and collection. It can be imported again, and so can the history JSON.', [
+      ['Library ZIP', '/api/video/backup'], ['Watches CSV', '/api/video/history?format=csv'], ['Watches JSON', '/api/video/history?format=json']], ['Watch history', '/video/history'])}`.s;
+  const box = $('.import-result', view);
+  bindDrop(view, async file => {
+    if (file.size > 32 * 1024 * 1024) throw new Error('Choose a file up to 32 MiB');
+    box.innerHTML = '<p class="muted">Importing…</p>';
     try {
-      const path = position ? 'progress/' + position : 'history/' + btn.dataset.watchDelete;
-      await api('/api/video/' + path, { method: 'DELETE' });
-      if (view.isConnected) render();
-    } catch (err) { toast(err.message, true); }
+      const r = await api('/api/video/import', { method: 'POST', body: file });
+      box.innerHTML = html`<div class="notice"><div><b>Import complete</b>
+        <div>${plural(r.movies,'movie')} · ${plural(r.episodes,'episode')} · ${plural(r.progress,'resume point')} · ${fmt(r.watchlist)} on watchlist · ${plural(r.ratings,'rating')} · ${fmt(r.collection)} in collection${r.tracking ? ' · ' + plural(r.tracking, 'show status', 'show statuses') : ''} · ${fmt(r.skipped)} skipped</div>
+        <a href="/video/history">Open watch history</a></div></div>`.s;
+      toast('Import complete');
+    } catch (err) { box.replaceChildren(); throw err; }
   });
-  const file = $('#watch-import', view);
-  if (!file) return;
-  $('#import-button', view).onclick = () => file.click();
-  file.onchange = async () => {
-    const input = file.files[0];
-    if (!input) return;
-    const button = $('#import-button', view);
-    button.disabled = true;
-    button.textContent = 'Importing…';
-    try {
-      if (input.size > 32 * 1024 * 1024) throw new Error('Choose a file up to 32 MiB');
-      const result = await api('/api/video/import', { method: 'POST', body: input });
-      if (view.isConnected) {
-        const params = new URLSearchParams({ period: 'all' });
-        // Keep counts in memory for the refreshed page, never the uploaded file.
-        pageDiary.importResult = result;
-        navigate('/video/history?' + params);
-      }
-    } catch (err) { toast(err.message, true); }
-    finally { file.value = ''; button.disabled = false; button.textContent = 'Import ZIP or JSON'; }
-  };
+}
+
+async function findVideo(term) {
+  const q = encodeURIComponent(term);
+  const groups = await Promise.all([['show', 'TV shows'], ['movie', 'Movies'], ['episode', 'Episodes']].map(async ([kind, label]) =>
+    ({ label, ...await api('/api/video/titles?kind=' + kind + '&q=' + q) })));
+  const total = groups.reduce((n, g) => n + g.total, 0);
+  if (!total) return html``;
+  return html`${groups.map(({ label, events }) => events.length ? html`<h4>${label}</h4>${events.slice(0, 4).map(e =>
+    html`<a class="sr-item" href="${cardURL(e)}">${diaryIcon(e.kind)}<div><div>${e.title}</div><div class="meta">${videoLabel(e)}</div></div></a>`)}` : '')}
+    <a class="sr-item" href="/video/search?q=${q}"><div class="meta">Show all results</div></a>`;
 }
 
 async function pageDevices(view) {
   const devices = await api('/api/video/devices');
-  view.innerHTML = html`<div class="page-head"><div><a href="/video" class="muted">Movies &amp; TV</a>
-    <h1 class="page-title">Connected devices</h1></div></div>
+  view.innerHTML = html`<div class="page-head"><div><h1 class="page-title">Devices</h1>
+      <div class="page-sub">Players that log watches and sync your library</div></div></div>
     <div class="card">
       <h2>Pair a device</h2>
-      <p>Set the Trakt API URL in Cinnamon to <code>${location.origin}/trakt</code>. Use a local client ID and a placeholder secret. Disconnect any existing Trakt account before switching servers.</p>
+      <p>Set the Trakt API URL in Cinnamon to <code>${location.origin}/trakt</code><button class="icon-btn copy-inline" data-copy="${location.origin}/trakt" title="Copy" aria-label="Copy Trakt API URL">${raw(icons.copy)}</button>. Use a local client ID and a placeholder secret. Disconnect any existing Trakt account before switching servers.</p>
       <p class="muted">Only enter a code from a device you control. It will be able to read and change the watch history and playback progress of <b>${ME.username}</b>.</p>
       <form id="pair"><label class="check"><input name="library" type="checkbox" checked>Allow library sync, including my username, watchlist, ratings, collection and statistics</label>
       <div class="row wrap"><input name="code" type="text" aria-label="Device code" placeholder="Device code" required maxlength="10" autocomplete="off"><button class="primary">Authorize</button></div></form>
@@ -422,14 +416,14 @@ async function pageVideoList(view, list, q) {
   const filtered = search || term || q.get('kind') || q.get('status');
   view.innerHTML = html`<div class="page-head"><div><h1 class="page-title">${search ? 'Library search' : list === 'movies' ? 'Movies' : list === 'shows' ? 'TV shows' : videoLists[list]}</h1>
     <div class="page-sub">${plural(data.total, 'title')}${term ? ' matching “' + term + '”' : ''}</div></div>
-    <div class="seg" role="group" aria-label="Library layout">
+    <div class="row wrap"><div class="seg" role="group" aria-label="Library layout">
       <button data-layout="grid">Posters</button><button data-layout="list">List</button>
-    </div></div>
+    </div>${search || browse ? '' : html`<button class="primary small" data-log>${raw(icons.plus)} ${videoForms[list]}</button>`}</div></div>
     ${browse ? html`<form class="video-filter row wrap" role="search">
       <input type="search" name="q" value="${term}" aria-label="Search this library" placeholder="${list === 'shows' ? 'Search TV shows…' : 'Search movies…'}">
       <button class="btn">Search</button>${term ? html`<button type="reset" class="ghost">Clear</button>` : ''}
-    </form>` : search ? '' : html`${watchForm(list)}${videoFilter(q, list)}`}
-    <div id="library-list" class="poster-grid">${data.total ? rows(data.events) : empty(filtered ? 'No matching titles' : 'No entries yet', filtered ? 'Try another search or filter.' : browse ? 'Log a watch or add a title to your watchlist.' : 'Add a title above or import a Trakt ZIP from Watch history.')}</div>
+    </form>` : search ? '' : videoFilter(q, list)}
+    <div id="library-list" class="poster-grid">${data.total ? rows(data.events) : empty(filtered ? 'No matching titles' : 'No entries yet', filtered ? 'Try another search or filter.' : browse ? 'Log a watch or add a title to your watchlist.' : html`Add a title or <a href="/video/import">import a Trakt ZIP</a>.`)}</div>
     <button class="ghost" id="diary-more" ${data.total > data.events.length ? '' : raw('hidden')}>Load more</button>`.s;
   const layout = compact => {
     $('#library-list', view).classList.toggle('compact', compact);
@@ -448,7 +442,7 @@ async function pageVideoList(view, list, q) {
   const observe = setupTMDB(view);
   if (!search) {
     bindVideoFilter(view, q);
-    if (!browse) bindWatches(view, list);
+    if (!browse) $('[data-log]', view).onclick = () => openVideoForm(list);
   }
   let offset = data.events.length;
   const more = $('#diary-more', view);
@@ -608,21 +602,6 @@ function bindVideoSearch(form) {
     } catch (err) { toast(err.message, true); }
     finally { find.disabled = false; }
   };
-}
-
-function setupLibrarySearch() {
-  $('.video-search').onsubmit = e => {
-    e.preventDefault();
-    const term = e.target.elements.q.value.trim();
-    if (term) navigate('/video/search?q=' + encodeURIComponent(term));
-  };
-  document.addEventListener('keydown', e => {
-    const form = $('.video-search');
-    if (e.key === '/' && !form.hidden && !document.querySelector('dialog[open]') && !e.target.closest('input,textarea,select')) {
-      e.preventDefault();
-      form.elements.q.select();
-    }
-  });
 }
 
 async function fetchNowWatching() {
